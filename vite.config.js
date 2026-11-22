@@ -2,6 +2,7 @@ import { cpSync, createReadStream, existsSync, readFileSync, statSync } from 'no
 import { join, normalize, resolve } from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { createHaravanUploadMiddleware } from './server/haravanUploadMiddleware.mjs'
 
 const pdfjsRoot = resolve('node_modules/pdfjs-dist')
 const pdfjsVersion = JSON.parse(readFileSync(join(pdfjsRoot, 'package.json'), 'utf8')).version
@@ -42,9 +43,27 @@ function pdfjsAssets() {
   }
 }
 
+function haravanUploaderApi() {
+  const middleware = createHaravanUploadMiddleware()
+  return {
+    name: 'haravan-uploader-api',
+    configureServer(server) {
+      server.middlewares.use(middleware)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware)
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), pdfjsAssets()],
+  plugins: [react(), pdfjsAssets(), haravanUploaderApi()],
+  server: {
+    watch: {
+      ignored: ['**/.haravan-profile/**', '**/upload-history.json*', '**/haravan-sites.json*'],
+    },
+  },
   // Expose the public Turnstile site key alongside the default VITE_ variables.
   envPrefix: ['VITE_', 'TURNSTILE_CAPTCHA_SITE_KEY'],
 })

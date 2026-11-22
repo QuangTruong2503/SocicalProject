@@ -67,7 +67,8 @@ test('directory links to Clear Video, searches and resets empty results', async 
   assert(document.querySelector('a[href="/tools/clear-video"]'));
   assert(document.querySelector('a[href="/tools/watermark"]'));
   assert(document.querySelector('a[href="/tools/chuyen-doi-file"]'));
-  assert.equal(document.querySelectorAll('a[aria-label^="Mở "]').length, 3);
+  assert(document.querySelector('a[href="/tools/haravan-upload"]'));
+  assert.equal(document.querySelectorAll('a[aria-label^="Mở "]').length, 4);
   const input = document.querySelector('input[type="search"]');
   await type(input, 'không tồn tại');
   assert.match(document.body.textContent, /Chưa tìm thấy công cụ/);
@@ -90,7 +91,7 @@ test('image category finds Watermark with its own preview and canonical link', a
   assert.equal(document.querySelector('a[href="/tools/chuyen-doi-file"]'), null);
   const card = document.querySelector('a[href="/tools/watermark"]');
   assert(card);
-  assert.match(card.textContent, /Ảnh của bạn, dấu ấn riêng/);
+  assert.match(card.textContent, /Thêm logo/);
   assert.match(card.textContent, /Cần đăng nhập/);
   assert.doesNotMatch(card.textContent, /Dọn video/);
 });

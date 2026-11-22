@@ -28,3 +28,6 @@ output/
 .playwright-cli/
 tmp/
 supabase/.temp/
+.haravan-profile/
+upload-history.json
+haravan-sites.json
