@@ -16,6 +16,31 @@ export function ProductStatusChip({ product }) {
   return <span className={`wma-chip wma-chip--${product.status}`}>{label}</span>;
 }
 
+function ResultStateChip({ product }) {
+  if (product.resultState === 'processed') {
+    return (
+      <span className="wma-chip wma-chip--result-done" title="Đã có đủ ảnh trong thư mục Result">
+        Đã xử lý ({product.resultImageCount} ảnh trong Result)
+      </span>
+    );
+  }
+  if (product.resultState === 'partial') {
+    return (
+      <span className="wma-chip wma-chip--result-partial" title="Số ảnh trong Result ít hơn thư mục gốc (chạy dở hoặc mới thêm ảnh)">
+        Thiếu ảnh ({product.resultImageCount}/{product.imageIds.length} trong Result)
+      </span>
+    );
+  }
+  if (product.resultState === 'new') {
+    return (
+      <span className="wma-chip wma-chip--result-new" title="Chưa có trong thư mục Result">
+        Mới
+      </span>
+    );
+  }
+  return null;
+}
+
 const isEligible = (product) => product.imageIds.length > 0 && !product.nameError;
 
 function PermissionBadge({ permission }) {
@@ -29,9 +54,10 @@ function ProductRow({ product, locked, bulkPermission, onToggle, onRemove, onReq
   const skipped = product.unsupported + product.invalid;
   const checkboxId = `wma-select-${product.id}`;
   const needsRescan = product.blocked?.code === 'not_found' || product.images.some((image) => image.errorCode === 'source_changed');
+  const isProcessed = product.resultState === 'processed';
 
   return (
-    <li className={`wma-product${product.selected ? ' is-selected' : ''}`}>
+    <li className={`wma-product${product.selected ? ' is-selected' : ''}${isProcessed && !product.selected ? ' is-processed' : ''}`}>
       <input
         id={checkboxId}
         className="wma-product-check"
@@ -43,6 +69,7 @@ function ProductRow({ product, locked, bulkPermission, onToggle, onRemove, onReq
       <div className="wma-product-body">
         <div className="wma-product-title">
           <label htmlFor={checkboxId} title={product.name}>{product.name}</label>
+          <ResultStateChip product={product} />
           <ProductStatusChip product={product} />
         </div>
         <span className="wma-product-path" title={product.relativePath}>{product.relativePath}</span>
@@ -95,11 +122,14 @@ export default function ProductFolderPicker({
   notices,
   picking,
   granting,
+  renaming,
   locked,
   supported,
   excelBusy,
   excelError,
   namingStatus,
+  namingScope = 'selected',
+  onNamingScopeChange,
   onExportFolderNames,
   onImportFolderNames,
   onSuggestFolderNames,
@@ -110,12 +140,14 @@ export default function ProductFolderPicker({
   onRemove,
   onToggle,
   onToggleAll,
+  onSelectUnprocessed,
   onRequestPermission,
   onRequestAllPermissions,
   onRescan,
   onDismissNotice,
 }) {
   const [dragging, setDragging] = useState(false);
+  const [listFilter, setListFilter] = useState('all');
   const excelInput = useRef(null);
   const selected = products.filter((product) => product.selected);
   const selectedImages = selected.reduce((sum, product) => sum + product.imageIds.length, 0);
@@ -123,7 +155,17 @@ export default function ProductFolderPicker({
   const missingPermission = eligible.filter((product) => product.permission !== 'granted');
   const bulkPermission = missingPermission.length > 1;
   const allSelected = eligible.length > 0 && eligible.every((product) => product.selected);
-  const namingDisabled = locked || picking || granting;
+  const processedProducts = products.filter((product) => product.resultState === 'processed');
+  const unprocessedProducts = products.filter((product) => product.resultState !== 'processed');
+  const hasResultDiff = processedProducts.length > 0 || products.some((product) => product.resultState === 'partial');
+  const activeFilter = hasResultDiff ? listFilter : 'all';
+  const visibleProducts = activeFilter === 'processed'
+    ? processedProducts
+    : activeFilter === 'unprocessed'
+      ? unprocessedProducts
+      : products;
+  const showScopeToggle = selected.length > 0 && selected.length < products.length && typeof onNamingScopeChange === 'function';
+  const namingDisabled = locked || picking || granting || renaming;
   const listLocked = namingDisabled || Boolean(namingStatus?.busy);
   const pickDisabled = !supported || listLocked;
 
@@ -184,7 +226,7 @@ export default function ProductFolderPicker({
       </p>
 
       {products.length > 0 && (
-        <div className="wma-folder-excel" aria-busy={excelBusy}>
+        <div className="wma-folder-excel" aria-busy={excelBusy || renaming}>
           <div className="wma-picker-actions">
             <button type="button" className="wm-btn-primary" disabled={namingDisabled} onClick={onSuggestFolderNames}>
               {namingStatus?.busy || namingStatus?.hasDraft ? 'Mở bản nháp đặt tên AI' : 'Đặt tên folder bằng AI'}
@@ -197,13 +239,36 @@ export default function ProductFolderPicker({
               if (file && !listLocked) onImportFolderNames(file);
             }} />
           </div>
+          {showScopeToggle && (
+            <div className="wma-scope-bar" role="group" aria-label="Phạm vi đặt tên AI và xuất Excel">
+              <span className="wma-hint">Phạm vi AI / Excel:</span>
+              <button
+                type="button"
+                className="wma-filter-btn"
+                aria-pressed={namingScope === 'selected'}
+                disabled={listLocked}
+                onClick={() => onNamingScopeChange('selected')}
+              >
+                Đang chọn <span>{selected.length}</span>
+              </button>
+              <button
+                type="button"
+                className="wma-filter-btn"
+                aria-pressed={namingScope === 'all'}
+                disabled={listLocked}
+                onClick={() => onNamingScopeChange('all')}
+              >
+                Tất cả <span>{products.length}</span>
+              </button>
+            </div>
+          )}
           {namingStatus?.hasDraft && <p className="wma-hint wma-folder-picker-draft" role="status">
             {namingStatus.busy === 'lookup' ? 'Đang tra cứu · ' : namingStatus.paused ? 'Đã tạm dừng · ' : 'Bản nháp AI · '}
             {namingStatus.completed}/{namingStatus.total} folder có kết quả
           </p>}
-          <p className="wma-hint">Xuất toàn bộ danh sách, sửa cột “Tên folder mới” rồi nhập lại trong phiên này. Giữ nguyên “ID folder”; có thể sắp xếp lại hoặc bỏ các dòng không cần đổi.</p>
-          <p className="wma-hint">Tên mới dùng cho sản phẩm gửi AI và folder trong Result. Folder nguồn giữ nguyên. Đổi tên sẽ kết thúc lượt cũ; bấm “Bắt đầu xử lý” để chạy theo tên mới, các file đã lưu được giữ lại.</p>
-          {excelBusy && <p className="wma-hint" role="status">Đang xử lý Excel…</p>}
+          <p className="wma-hint">Khi áp dụng tên mới (từ AI hoặc Excel), công cụ đổi tên cả thư mục gốc bên ngoài Result (khi thêm qua “Chọn thư mục cha”) và dùng cho Result để lần sau tự nhận diện thư mục đã xử lý. Tên trùng với thư mục khác sẽ bị từ chối.</p>
+          {renaming && <p className="wma-hint" role="status">Đang đổi tên thư mục trên máy…</p>}
+          {excelBusy && !renaming && <p className="wma-hint" role="status">Đang xử lý Excel…</p>}
         </div>
       )}
       {excelError && <p className="wma-row-error" role="alert">{excelError}</p>}
@@ -222,21 +287,46 @@ export default function ProductFolderPicker({
       {products.length > 0 ? (
         <>
           <div className="wma-list-head">
-            <label className="wma-check-all">
-              <input
-                type="checkbox"
-                checked={allSelected}
-                disabled={listLocked || eligible.length === 0}
-                onChange={(event) => onToggleAll(event.target.checked)}
-              />
-              Chọn tất cả
-            </label>
+            <div className="wma-list-controls">
+              <label className="wma-check-all">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  disabled={listLocked || eligible.length === 0}
+                  onChange={(event) => onToggleAll(event.target.checked)}
+                />
+                Chọn tất cả
+              </label>
+              {processedProducts.length > 0 && onSelectUnprocessed && (
+                <button
+                  type="button"
+                  className="wm-btn-outline wm-btn-small"
+                  disabled={listLocked}
+                  onClick={onSelectUnprocessed}
+                >
+                  Chỉ chọn chưa xử lý
+                </button>
+              )}
+            </div>
             <span aria-live="polite">
               <strong>{selected.length}</strong> sản phẩm · <strong>{selectedImages}</strong> ảnh đã chọn
             </span>
           </div>
+          {hasResultDiff && (
+            <div className="wma-list-filters" role="group" aria-label="Lọc danh sách thư mục">
+              <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'all'} onClick={() => setListFilter('all')}>
+                Tất cả <span>{products.length}</span>
+              </button>
+              <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'unprocessed'} onClick={() => setListFilter('unprocessed')}>
+                Chưa xử lý <span>{unprocessedProducts.length}</span>
+              </button>
+              <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'processed'} onClick={() => setListFilter('processed')}>
+                Đã xử lý <span>{processedProducts.length}</span>
+              </button>
+            </div>
+          )}
           <ul className="wma-product-list" aria-label="Thư mục sản phẩm">
-            {products.map((product) => (
+            {visibleProducts.map((product) => (
               <ProductRow
                 key={product.id}
                 product={product}
@@ -249,6 +339,9 @@ export default function ProductFolderPicker({
               />
             ))}
           </ul>
+          {visibleProducts.length === 0 && (
+            <p className="wma-hint">Không có thư mục nào trong mục lọc này.</p>
+          )}
         </>
       ) : (
         <p className="wma-empty">Chưa có thư mục nào. Ví dụ chọn “SanPham” bằng “Chọn thư mục cha” để thêm mọi thư mục sản phẩm bên trong.</p>

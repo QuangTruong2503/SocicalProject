@@ -12,17 +12,20 @@ import {
   getDroppedDirectories,
   getFolderAccessSupport,
   getWritePermission,
+  inspectResultFolder,
   isResultFolderName,
   isSameFolder,
+  listParentEntries,
   pickDirectory,
   readSourceFile,
+  renameChildDirectory,
   requestWritePermission,
   scanParentFolder,
   scanProductFolder,
 } from '../utils/productFolderAccess.js';
 import { KEEP_ORIGINAL_SIZE, MAX_OUTPUT_DIMENSION } from '../utils/watermarkRender.js';
 import { normalizeProductName, outputBaseName, validateProductName } from '../utils/watermarkAutoNaming.js';
-import { getOutputFolderName, prepareFolderNameChanges } from '../utils/watermarkAutoFolderNames.js';
+import { getOutputFolderName, prepareFolderNameChanges, validateFolderRenameConflicts } from '../utils/watermarkAutoFolderNames.js';
 import { supabase } from '../lib/supabase.js';
 
 /**
@@ -80,6 +83,9 @@ const defaultDeps = {
   pickDirectory: () => pickDirectory(),
   getWritePermission,
   requestWritePermission,
+  inspectResultFolder,
+  listParentEntries,
+  renameChildDirectory,
   scanProductFolder,
   scanParentFolder,
   readSourceFile,
@@ -110,6 +116,7 @@ export function createAutoRunner(overrides = {}) {
   let noticeSeq = 0;
   let picking = false;
   let granting = false;
+  let renaming = false;
   let disposed = false;
   let snapshot = null;
   let emitTimer = null;
@@ -209,7 +216,7 @@ export function createAutoRunner(overrides = {}) {
       };
     }
 
-    return { version, products: productList, run: runView, notices, picking, granting, resultRootName: resultRoot?.name ?? null, resultPermission, support: deps.getSupport() };
+    return { version, products: productList, run: runView, notices, picking, granting, renaming, resultRootName: resultRoot?.name ?? null, resultPermission, support: deps.getSupport() };
   }
 
   // ── folders ────────────────────────────────────────────────────────
@@ -220,6 +227,49 @@ export function createAutoRunner(overrides = {}) {
       if (await isSameFolder(product.handle, handle)) return product;
     }
     return null;
+  }
+
+  function computeResultStatus(product, resultMap, hasResultRoot) {
+    if (!hasResultRoot) return { resultState: 'unknown', resultImageCount: 0 };
+    const targetName = getOutputFolderName(product);
+    const match = resultMap.get(targetName.toLowerCase());
+    const resultImageCount = match?.imageCount ?? 0;
+    const sourceCount = product.imageIds.length;
+    if (!sourceCount) return { resultState: 'empty', resultImageCount };
+    if (resultImageCount === 0) return { resultState: 'new', resultImageCount: 0 };
+    if (resultImageCount >= sourceCount) return { resultState: 'processed', resultImageCount };
+    return { resultState: 'partial', resultImageCount };
+  }
+
+  async function syncResultStates({ autoSelectIds = null, autoSelectAll = false } = {}) {
+    const counts = { fresh: 0, partial: 0, processed: 0 };
+    if (!resultRoot) {
+      for (const product of products.values()) {
+        const eligible = product.imageIds.length > 0 && !product.nameError;
+        const selected = autoSelectAll || autoSelectIds?.has(product.id) ? eligible : product.selected;
+        products.set(product.id, { ...product, resultState: 'unknown', resultImageCount: 0, selected });
+      }
+      emitNow();
+      return counts;
+    }
+    const currentRoot = resultRoot;
+    const resultMap = await deps.inspectResultFolder(currentRoot);
+    if (disposed || resultRoot !== currentRoot) return counts;
+    for (const product of products.values()) {
+      const { resultState, resultImageCount } = computeResultStatus(product, resultMap, true);
+      const isTarget = autoSelectAll || !autoSelectIds || autoSelectIds.has(product.id);
+      if (isTarget) {
+        if (resultState === 'processed') counts.processed += 1;
+        else if (resultState === 'partial') counts.partial += 1;
+        else if (resultState === 'new') counts.fresh += 1;
+      }
+      const eligible = product.imageIds.length > 0 && !product.nameError;
+      const shouldAutoSelect = autoSelectAll || autoSelectIds?.has(product.id);
+      const selected = shouldAutoSelect ? (eligible && resultState !== 'processed') : product.selected;
+      products.set(product.id, { ...product, resultState, resultImageCount, selected });
+    }
+    emitNow();
+    return counts;
   }
 
   async function addScanned(scan, { permission }) {
@@ -253,6 +303,7 @@ export function createAutoRunner(overrides = {}) {
       folderName: scan.folderName,
       relativePath: scan.relativePath,
       handle: scan.handle,
+      parentHandle: scan.parentHandle ?? null,
       imageIds,
       unsupported: scan.unsupported,
       invalid: scan.invalid,
@@ -260,6 +311,8 @@ export function createAutoRunner(overrides = {}) {
       nameError,
       permission,
       blocked: null,
+      resultState: 'unknown',
+      resultImageCount: 0,
       selected: imageIds.length > 0 && !nameError,
     });
     return products.get(id);
@@ -271,7 +324,7 @@ export function createAutoRunner(overrides = {}) {
   }
 
   async function withPicker(task) {
-    if (picking || granting || isLocked() || disposed) return null;
+    if (picking || granting || renaming || isLocked() || disposed) return null;
     picking = true;
     emitNow();
     try {
@@ -302,8 +355,11 @@ export function createAutoRunner(overrides = {}) {
       const permission = await deps.getWritePermission(handle);
       const scan = await deps.scanProductFolder(handle, { relativePath: handle.name });
       const product = await addScanned(scan, { permission });
+      const synced = resultRoot ? await syncResultStates({ autoSelectIds: new Set([product.id]) }) : { processed: 0, partial: 0 };
       setNotices([
         !product.imageIds.length && { tone: 'warning', text: `“${product.name}” không có ảnh JPG, PNG hoặc WebP hợp lệ nằm trực tiếp trong thư mục.` },
+        synced.processed > 0 && { tone: 'info', text: `“${product.name}” đã có đủ ảnh trong Result nên tự bỏ chọn để tránh xử lý lại.` },
+        synced.partial > 0 && { tone: 'warning', text: `“${product.name}” đã có một phần ảnh trong Result (thiếu ảnh so với thư mục gốc).` },
         scan.nestedFolders > 0 && { tone: 'info', text: `Bỏ qua ${scan.nestedFolders} thư mục con trong “${product.name}”. Chỉ xử lý ảnh nằm trực tiếp trong thư mục sản phẩm.` },
       ]);
       return { added: 1 };
@@ -311,12 +367,16 @@ export function createAutoRunner(overrides = {}) {
   }
 
   function setResultRoot(handle) {
-    if (isLocked() || disposed) return false;
+    if (isLocked() || renaming || disposed) return false;
     resultRoot = handle;
     resultPermission = null;
     // Changing the destination starts a fresh run; saved files remain on disk.
     run = null;
-    emitNow();
+    if (products.size > 0) {
+      void syncResultStates({ autoSelectAll: true });
+    } else {
+      emitNow();
+    }
     return true;
   }
 
@@ -328,15 +388,22 @@ export function createAutoRunner(overrides = {}) {
         setNotices([{ tone: 'error', text: 'Hãy chọn thư mục chứa Result; công cụ sẽ tạo Result bên trong thư mục đó.' }]);
         return null;
       }
-      setResultRoot(handle);
+      resultRoot = handle;
       resultPermission = await deps.getWritePermission(handle);
-      emitNow();
+      run = null;
+      const synced = await syncResultStates({ autoSelectAll: true });
+      if (products.size > 0 && (synced.processed > 0 || synced.partial > 0)) {
+        setNotices([
+          synced.processed > 0 && { tone: 'info', text: `${synced.processed} thư mục đã có đủ ảnh trong Result nên tự bỏ chọn để tránh xử lý lại.` },
+          synced.partial > 0 && { tone: 'warning', text: `${synced.partial} thư mục đã có một phần ảnh trong Result (thiếu ảnh so với thư mục gốc).` },
+        ]);
+      }
       return { ok: true };
     });
   }
 
   async function requestResultPermission() {
-    if (!resultRoot || granting || picking || isLocked() || disposed) return 'denied';
+    if (!resultRoot || granting || picking || renaming || isLocked() || disposed) return 'denied';
     granting = true;
     emitNow();
     try {
@@ -358,6 +425,7 @@ export function createAutoRunner(overrides = {}) {
       let added = 0;
       let duplicates = 0;
       let resultFolders = 0;
+      const addedIds = new Set();
       const warnings = [];
       for (const handle of handles) {
         if (disposed) break;
@@ -374,6 +442,7 @@ export function createAutoRunner(overrides = {}) {
           const scan = await deps.scanProductFolder(handle, { relativePath: handle.name });
           if (disposed) break;
           const product = await addScanned(scan, { permission });
+          addedIds.add(product.id);
           added += 1;
           if (!product.imageIds.length) warnings.push({ tone: 'warning', text: `“${product.name}” không có ảnh JPG, PNG hoặc WebP hợp lệ nằm trực tiếp trong thư mục.` });
           if (scan.nestedFolders > 0) warnings.push({ tone: 'info', text: `Bỏ qua ${scan.nestedFolders} thư mục con trong “${product.name}”. Chỉ xử lý ảnh nằm trực tiếp trong thư mục sản phẩm.` });
@@ -382,8 +451,11 @@ export function createAutoRunner(overrides = {}) {
         }
       }
       if (disposed) return null;
+      const synced = resultRoot && addedIds.size ? await syncResultStates({ autoSelectIds: addedIds }) : { processed: 0, partial: 0 };
       setNotices([
         { tone: added ? 'success' : 'warning', text: added ? `Đã thêm ${added} sản phẩm.` : 'Chưa thêm được thư mục sản phẩm mới. Hãy kéo thả thư mục chứa ảnh sản phẩm.' },
+        synced.processed > 0 && { tone: 'info', text: `${synced.processed} thư mục đã có đủ ảnh trong Result nên tự bỏ chọn để tránh xử lý lại.` },
+        synced.partial > 0 && { tone: 'warning', text: `${synced.partial} thư mục đã có một phần ảnh trong Result (thiếu ảnh so với thư mục gốc).` },
         duplicates > 0 && { tone: 'info', text: `${duplicates} thư mục đã có trong danh sách nên không thêm lại.` },
         resultFolders > 0 && { tone: 'info', text: `Bỏ qua ${resultFolders} thư mục kết quả “Named”/“Result”. Hãy chọn thư mục sản phẩm chứa nó.` },
         ignoredFiles > 0 && { tone: 'info', text: `Bỏ qua ${ignoredFiles} file được thả riêng. Hãy chọn thư mục chứa ảnh sản phẩm.` },
@@ -411,18 +483,28 @@ export function createAutoRunner(overrides = {}) {
       let added = 0;
       let duplicates = 0;
       let nested = 0;
+      const addedIds = new Set();
       for (const scan of result.products) {
         if (await findDuplicate(scan.handle)) {
           duplicates += 1;
           continue;
         }
         // Sub-folders share the parent's grant; checked per folder anyway.
-        await addScanned(scan, { permission: permission === 'granted' ? await deps.getWritePermission(scan.handle) : permission });
+        const product = await addScanned(scan, { permission: permission === 'granted' ? await deps.getWritePermission(scan.handle) : permission });
+        addedIds.add(product.id);
         nested += scan.nestedFolders;
         added += 1;
       }
+      const synced = addedIds.size ? await syncResultStates({ autoSelectIds: addedIds }) : { fresh: 0, partial: 0, processed: 0 };
+      const summaryParts = [];
+      if (synced.fresh > 0) summaryParts.push(`${synced.fresh} mới`);
+      if (synced.partial > 0) summaryParts.push(`${synced.partial} thiếu ảnh`);
+      if (synced.processed > 0) summaryParts.push(`${synced.processed} đã xử lý`);
+      const detail = summaryParts.length && (synced.processed > 0 || synced.partial > 0) ? ` (${summaryParts.join(', ')})` : '';
       setNotices([
-        { tone: added ? 'success' : 'warning', text: added ? `Đã thêm ${added} sản phẩm từ “${handle.name}”.` : `Không có thư mục sản phẩm mới trong “${handle.name}”.` },
+        { tone: added ? 'success' : 'warning', text: added ? `Đã thêm ${added} sản phẩm từ “${handle.name}”${detail}.` : `Không có thư mục sản phẩm mới trong “${handle.name}”.` },
+        synced.processed > 0 && { tone: 'info', text: `${synced.processed} thư mục đã có đủ ảnh trong Result nên tự bỏ chọn để tránh xử lý lại.` },
+        synced.partial > 0 && { tone: 'warning', text: `${synced.partial} thư mục đã có một phần ảnh trong Result (thiếu ảnh so với thư mục gốc) — vẫn giữ chọn để bạn kiểm tra.` },
         result.rootImages > 0 && { tone: 'info', text: `Bỏ qua ${result.rootImages} ảnh nằm ngay trong thư mục cha (không thuộc sản phẩm nào).` },
         duplicates > 0 && { tone: 'info', text: `${duplicates} thư mục đã có trong danh sách nên không thêm lại.` },
         nested > 0 && { tone: 'info', text: `Bỏ qua ${nested} thư mục cháu. Chỉ xử lý ảnh nằm trực tiếp trong thư mục sản phẩm.` },
@@ -440,13 +522,13 @@ export function createAutoRunner(overrides = {}) {
   }
 
   function removeProduct(id) {
-    if (isLocked()) return;
+    if (isLocked() || renaming) return;
     forgetProduct(id);
     emitNow();
   }
 
   function clearProducts() {
-    if (isLocked()) return;
+    if (isLocked() || renaming) return;
     [...products.keys()].forEach(forgetProduct);
     run = null;
     notices = [];
@@ -455,7 +537,7 @@ export function createAutoRunner(overrides = {}) {
 
   function setSelected(id, selected) {
     const product = products.get(id);
-    if (isLocked() || !product) return;
+    if (isLocked() || renaming || !product) return;
     if (selected && (!product.imageIds.length || product.nameError)) return;
     // User input is published at once: a controlled checkbox must not lag behind the click.
     products.set(id, { ...product, selected });
@@ -463,7 +545,7 @@ export function createAutoRunner(overrides = {}) {
   }
 
   function setAllSelected(selected) {
-    if (isLocked()) return;
+    if (isLocked() || renaming) return;
     for (const product of products.values()) {
       const eligible = product.imageIds.length && !product.nameError;
       products.set(product.id, { ...product, selected: Boolean(selected && eligible) });
@@ -471,31 +553,179 @@ export function createAutoRunner(overrides = {}) {
     emitNow();
   }
 
-  function applyFolderNames(rows) {
-    if (isLocked() || picking || granting || disposed) throw new Error('Đang xử lý thư mục. Hãy đợi hoặc dừng lượt chạy trước khi nhập Excel.');
-    const changes = prepareFolderNameChanges(rows, [...products.values()])
-      .filter(({ product, folderName }) => getOutputFolderName(product) !== folderName);
-    if (!changes.length) return { changed: 0 };
-    for (const { product, folderName, name } of changes) {
-      products.set(product.id, { ...product, outputFolderName: folderName, name, nameError: null });
+  function selectUnprocessed() {
+    if (isLocked() || renaming) return;
+    for (const product of products.values()) {
+      const eligible = product.imageIds.length && !product.nameError;
+      products.set(product.id, { ...product, selected: Boolean(eligible && product.resultState !== 'processed') });
     }
-    // A new name invalidates cached AI suggestions and destination writers.
-    // Keep existing files on disk; the next Start uses the newly imported names.
-    run = null;
-    for (const image of images.values()) {
-      images.set(image.id, {
-        ...image, status: 'queued', errorCode: null, errorMessage: null, suggestion: null,
-        outputName: null, needsReview: false, rendered: false,
-      });
-    }
-    setNotices([{ tone: 'success', text: `Đã áp dụng tên mới cho ${changes.length} thư mục sản phẩm. Bấm “Bắt đầu xử lý” để lưu vào Result theo tên mới.` }]);
     emitNow();
-    return { changed: changes.length };
+  }
+
+  function replaceProductImages(productId, scan) {
+    const existing = products.get(productId);
+    if (existing) existing.imageIds.forEach((imageId) => images.delete(imageId));
+    return scan.images.map((image, index) => {
+      const imageId = `${productId}-${index + 1}`;
+      images.set(imageId, {
+        id: imageId,
+        productId,
+        handle: image.handle,
+        sourceName: image.name,
+        size: image.size,
+        lastModified: image.lastModified,
+        position: index + 1,
+        status: 'queued',
+        errorCode: null,
+        errorMessage: null,
+        suggestion: null,
+        outputName: null,
+        needsReview: false,
+        rendered: false,
+      });
+      return imageId;
+    });
+  }
+
+  async function applyFolderNames(rows) {
+    if (isLocked() || picking || granting || renaming || disposed) {
+      throw new Error('Đang xử lý thư mục. Hãy đợi hoặc dừng lượt chạy trước khi đổi tên.');
+    }
+    const allProducts = [...products.values()];
+    const changes = prepareFolderNameChanges(rows, allProducts)
+      .filter(({ product, folderName }) => getOutputFolderName(product) !== folderName);
+    if (!changes.length) return { changed: 0, renamedOnDisk: 0, outputOnly: 0 };
+
+    // Collect unique parent handles for source folders that can be renamed on disk.
+    const parentHandles = [...new Set(changes.map((item) => item.product.parentHandle).filter(Boolean))];
+    const parentEntriesByHandle = new Map();
+    for (const parentHandle of parentHandles) {
+      let permission = await deps.getWritePermission(parentHandle);
+      if (permission === 'prompt') permission = await deps.requestWritePermission(parentHandle);
+      if (permission !== 'granted') {
+        throw new Error(`Chưa có quyền ghi vào thư mục cha “${parentHandle.name}” để đổi tên thư mục gốc trên máy. Hãy cấp quyền rồi thử lại.`);
+      }
+      parentEntriesByHandle.set(parentHandle, await deps.listParentEntries(parentHandle));
+    }
+
+    // Validate all conflicts (duplicates in batch, other products, existing entries on disk) before touching anything.
+    validateFolderRenameConflicts(changes, allProducts, parentEntriesByHandle);
+
+    renaming = true;
+    emitNow();
+    let renamedOnDisk = 0;
+    let outputOnly = 0;
+    try {
+      // Group disk renames by parentHandle so chained/swapped renames stay conflict-free.
+      const byParent = new Map();
+      const outputOnlyChanges = [];
+      for (const item of changes) {
+        if (item.product.parentHandle) {
+          const list = byParent.get(item.product.parentHandle) ?? [];
+          list.push(item);
+          byParent.set(item.product.parentHandle, list);
+        } else {
+          outputOnlyChanges.push(item);
+        }
+      }
+
+      for (const [parentHandle, items] of byParent) {
+        const entries = parentEntriesByHandle.get(parentHandle) ?? new Map();
+        const usedNames = new Set(entries.keys());
+        const sourceNames = new Set(items.map((item) => item.product.folderName.toLowerCase()));
+        const currentNames = new Map(items.map((item) => [item.product.id, item.product.folderName]));
+
+        // Phase 1: move any source folder whose name is targeted by another rename (or case-only self-rename) to a temp name.
+        const targetedNames = new Set(items.map((item) => item.folderName.toLowerCase()));
+        let tempSeq = 0;
+        for (const item of items) {
+          const sourceKey = item.product.folderName.toLowerCase();
+          if (targetedNames.has(sourceKey) && sourceNames.has(sourceKey)) {
+            let tempName;
+            do {
+              tempSeq += 1;
+              tempName = `.wma-rename-${deps.now()}-${tempSeq}`;
+            } while (usedNames.has(tempName.toLowerCase()));
+            usedNames.add(tempName.toLowerCase());
+            const tempHandle = await deps.renameChildDirectory(parentHandle, currentNames.get(item.product.id), tempName);
+            currentNames.set(item.product.id, tempHandle.name);
+          }
+        }
+
+        // Phase 2: move each folder to its final target name and immediately refresh its handle & image handles.
+        for (const item of items) {
+          const newHandle = await deps.renameChildDirectory(parentHandle, currentNames.get(item.product.id), item.folderName);
+          const relativePath = `${parentHandle.name}/${newHandle.name}`;
+          const scan = await deps.scanProductFolder(newHandle, { relativePath });
+          const permission = await deps.getWritePermission(newHandle);
+          const current = products.get(item.product.id);
+          if (current) {
+            const imageIds = replaceProductImages(current.id, scan);
+            const eligible = imageIds.length > 0;
+            products.set(current.id, {
+              ...current,
+              name: item.name,
+              folderName: newHandle.name,
+              outputFolderName: null,
+              relativePath,
+              handle: newHandle,
+              imageIds,
+              unsupported: scan.unsupported,
+              invalid: scan.invalid,
+              nestedFolders: scan.nestedFolders,
+              nameError: null,
+              permission,
+              blocked: null,
+              selected: current.selected ? eligible : false,
+            });
+          }
+          renamedOnDisk += 1;
+        }
+      }
+
+      for (const { product, folderName, name } of outputOnlyChanges) {
+        const current = products.get(product.id);
+        if (current) {
+          products.set(current.id, { ...current, outputFolderName: folderName, name, nameError: null });
+        }
+        outputOnly += 1;
+      }
+
+      // A new name invalidates cached AI suggestions and destination writers.
+      // Keep existing files on disk; the next Start uses the newly applied names.
+      run = null;
+      for (const image of images.values()) {
+        images.set(image.id, {
+          ...image, status: 'queued', errorCode: null, errorMessage: null, suggestion: null,
+          outputName: null, needsReview: false, rendered: false,
+        });
+      }
+
+      await syncResultStates();
+
+      if (renamedOnDisk > 0 && outputOnly === 0) {
+        setNotices([{ tone: 'success', text: `Đã đổi tên ${renamedOnDisk} thư mục gốc (bên ngoài Result) và cập nhật tên dùng cho Result. Bấm “Bắt đầu xử lý” để chạy theo tên mới.` }]);
+      } else if (renamedOnDisk > 0 && outputOnly > 0) {
+        setNotices([
+          { tone: 'success', text: `Đã đổi tên ${renamedOnDisk} thư mục gốc trên máy và cập nhật ${outputOnly} thư mục chỉ áp dụng cho Result.` },
+          { tone: 'info', text: 'Các thư mục thêm lẻ hoặc kéo thả không có quyền thư mục cha nên trình duyệt không thể đổi tên thư mục gốc. Dùng “Chọn thư mục cha” nếu muốn đổi tên cả bên ngoài Result.' },
+        ]);
+      } else {
+        setNotices([
+          { tone: 'success', text: `Đã áp dụng tên mới cho Result (${outputOnly} thư mục). Bấm “Bắt đầu xử lý” để lưu vào Result theo tên mới.` },
+          { tone: 'info', text: 'Do thư mục được thêm lẻ hoặc kéo thả, trình duyệt không có quyền đổi tên thư mục gốc trên máy. Dùng “Chọn thư mục cha” để đổi tên cả thư mục bên ngoài Result.' },
+        ]);
+      }
+      return { changed: changes.length, renamedOnDisk, outputOnly };
+    } finally {
+      renaming = false;
+      emitNow();
+    }
   }
 
   /** From a button: may show the browser's permission prompt for this one folder. */
   async function requestPermission(id) {
-    if (granting || picking || isLocked() || disposed) return 'denied';
+    if (granting || picking || renaming || isLocked() || disposed) return 'denied';
     const product = products.get(id);
     if (!product) return 'denied';
     granting = true;
@@ -512,7 +742,7 @@ export function createAutoRunner(overrides = {}) {
 
   /** All missing grants start in the same click; native browser prompts may remain separate. */
   async function requestAllPermissions() {
-    if (granting || picking || isLocked() || disposed) return null;
+    if (granting || picking || renaming || isLocked() || disposed) return null;
     const pending = [...products.values()].filter((product) => product.permission !== 'granted' && product.imageIds.length > 0 && !product.nameError);
     if (!pending.length) return { requested: 0, granted: 0, remaining: 0 };
     granting = true;
@@ -555,7 +785,7 @@ export function createAutoRunner(overrides = {}) {
   /** Reads the folder again (after files changed); its results in this session start over. */
   async function rescanProduct(id) {
     const product = products.get(id);
-    if (!product || isLocked()) return;
+    if (!product || isLocked() || renaming) return;
     let scan;
     try {
       scan = await deps.scanProductFolder(product.handle, { relativePath: product.relativePath });
@@ -570,7 +800,7 @@ export function createAutoRunner(overrides = {}) {
     const outputWriter = run?.writers.get(id);
     run?.writers.delete(id);
     forgetProduct(id);
-    const next = await addScanned(scan, { permission });
+    const next = await addScanned({ ...scan, parentHandle: product.parentHandle ?? null }, { permission });
     // The source folder is the same after rescanning; keep its Excel identity and imported name.
     next.excelId = product.excelId;
     if (product.outputFolderName) {
@@ -587,7 +817,7 @@ export function createAutoRunner(overrides = {}) {
       run.productIds.splice(runIndex, 0, next.id);
       run.writers.set(next.id, outputWriter);
     }
-    emitNow();
+    await syncResultStates();
   }
 
   // ── run ────────────────────────────────────────────────────────────
@@ -900,6 +1130,7 @@ export function createAutoRunner(overrides = {}) {
           target.state = target.pause ? 'paused' : 'finished';
           target.stopRequested = false;
           emitNow();
+          if (resultRoot) void syncResultStates();
         }
         try {
           deps.onSegmentEnd?.({ runId: target.id, imageBatchId: target.imageBatchId, config: target.config, segment: finished });
@@ -916,7 +1147,7 @@ export function createAutoRunner(overrides = {}) {
    * @param {{ renderOptions: object, outputSize: 'original' | '800x600', model: string, prompt: string }} config
    */
   async function start(config) {
-    if (isLocked() || picking || granting || disposed) return { ok: false, reason: 'busy' };
+    if (isLocked() || picking || granting || renaming || disposed) return { ok: false, reason: 'busy' };
     if (!deps.engine) return { ok: false, reason: 'engine' };
     const ready = [...products.values()].filter((product) => product.selected && product.imageIds.length && !product.nameError);
     if (!ready.length) return { ok: false, reason: 'no_images' };
@@ -976,7 +1207,7 @@ export function createAutoRunner(overrides = {}) {
 
   /** "Tiếp tục phần còn lại": same configuration, only unfinished images. */
   function resume() {
-    if (!run || isLocked() || picking || granting || disposed) return { ok: false, reason: 'busy' };
+    if (!run || isLocked() || picking || granting || renaming || disposed) return { ok: false, reason: 'busy' };
     if (run.pause?.until && run.pause.until > deps.now()) return { ok: false, reason: 'wait', until: run.pause.until };
     // Folders blocked by permission/drive problems are checked again by the loop.
     for (const id of run.productIds) {
@@ -989,7 +1220,7 @@ export function createAutoRunner(overrides = {}) {
 
   /** "Thử lại ảnh lỗi": AI names already received are reused; files are rendered again from the originals. */
   function retryErrors() {
-    if (!run || isLocked() || picking || granting || disposed) return { ok: false, reason: 'busy' };
+    if (!run || isLocked() || picking || granting || renaming || disposed) return { ok: false, reason: 'busy' };
     for (const id of run.productIds) {
       const product = products.get(id);
       if (!product) continue;
@@ -1043,6 +1274,8 @@ export function createAutoRunner(overrides = {}) {
     clearProducts,
     setSelected,
     setAllSelected,
+    selectUnprocessed,
+    refreshResultStatus: () => syncResultStates(),
     requestPermission,
     requestAllPermissions,
     refreshPermissions,

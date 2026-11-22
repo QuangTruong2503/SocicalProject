@@ -9,9 +9,11 @@ import {
   getDroppedDirectories,
   getFolderAccessSupport,
   getWritePermission,
+  inspectResultFolder,
   isSameFolder,
   pickDirectory,
   readSourceFile,
+  renameChildDirectory,
   scanParentFolder,
   scanProductFolder,
 } from '../src/utils/productFolderAccess.js';
@@ -234,4 +236,49 @@ test('naming: folder names are sent as written, limits are explicit, files are W
   assert.equal(outputBaseName('con', 'Con', 1), 'con-anh');
   assert.equal(fallbackBaseName('!!!', 3), 'anh-san-pham-003');
   assert.equal(nextAvailableFileName('a', new Set(['a.jpg', 'a-2.jpg'])), 'a-3.jpg');
+});
+
+test('renameChildDirectory: copies all files and subfolders, removes old folder, handles case-only rename and rolls back on failure', async () => {
+  const root = makeTree('SanPham', {
+    'may khoan cu': { 'IMG_1.jpg': JPEG, 'notes.txt': [65, 66], Sub: { 'extra.png': PNG } },
+    'Da ton tai': { 'a.jpg': JPEG },
+  });
+  await assert.rejects(
+    () => renameChildDirectory(root, 'may khoan cu', 'da ton tai'),
+    (error) => error.code === 'rename_conflict',
+  );
+  assert.ok(root.file('may khoan cu'), 'source untouched on conflict');
+
+  const renamed = await renameChildDirectory(root, 'may khoan cu', 'Máy khoan Bosch');
+  assert.equal(renamed.name, 'Máy khoan Bosch');
+  assert.equal(root.file('may khoan cu'), undefined);
+  assert.ok(root.file('Máy khoan Bosch').handle.file('IMG_1.jpg'));
+  assert.ok(root.file('Máy khoan Bosch').handle.file('notes.txt'));
+  assert.ok(root.file('Máy khoan Bosch').handle.file('Sub').handle.file('extra.png'));
+
+  // Case-only rename updates spelling safely.
+  const cased = await renameChildDirectory(root, 'Máy khoan Bosch', 'MÁY KHOAN BOSCH');
+  assert.equal(cased.name, 'MÁY KHOAN BOSCH');
+  assert.ok(root.file('MÁY KHOAN BOSCH').handle.file('IMG_1.jpg'));
+
+  // Copy failure leaves original intact and cleans up partial destination.
+  root.fs.failWrite = (name) => (name === 'notes.txt' ? new DOMException('full', 'QuotaExceededError') : null);
+  await assert.rejects(() => renameChildDirectory(root, 'MÁY KHOAN BOSCH', 'Đổi thất bại'), /full/);
+  root.fs.failWrite = null;
+  assert.ok(root.file('MÁY KHOAN BOSCH').handle.file('IMG_1.jpg'), 'source preserved on copy failure');
+  assert.equal(root.file('Đổi thất bại'), undefined, 'partial target cleaned up');
+});
+
+test('inspectResultFolder counts supported images per Result subfolder case-insensitively', async () => {
+  const root = makeTree('SanPham', {
+    result: {
+      'Máy khoan': { 'a.jpg': JPEG, 'b.png': PNG, 'readme.txt': [65], 'Thumbs.db': [0] },
+      'Trống': {},
+      'file-in-result.jpg': JPEG,
+    },
+  });
+  const map = await inspectResultFolder(root);
+  assert.deepEqual(map.get('máy khoan'), { folderName: 'Máy khoan', imageCount: 2 });
+  assert.deepEqual(map.get('trống'), { folderName: 'Trống', imageCount: 0 });
+  assert.equal(map.has('file-in-result.jpg'), false);
 });

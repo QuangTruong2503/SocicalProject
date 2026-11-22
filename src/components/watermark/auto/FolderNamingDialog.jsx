@@ -304,13 +304,17 @@ export default function FolderNamingDialog({ open, userId, products, models, mod
     }
   }
 
-  function applyNames() {
+  async function applyNames() {
     if (!ready) return;
+    setError('');
+    setBusy('apply');
     try {
-      onApply(rows.map(({ id, newName, rowNumber }) => ({ id, name: normalizeFolderName(newName), rowNumber })));
-      onClose();
+      await onApply(rows.map(({ id, newName, rowNumber }) => ({ id, name: normalizeFolderName(newName), rowNumber })));
+      if (dialog.current) onClose();
     } catch (exception) {
       setError(exception.message || 'Không thể áp dụng tên folder. Hãy thử lại.');
+    } finally {
+      if (dialog.current) setBusy(null);
     }
   }
 
@@ -319,7 +323,7 @@ export default function FolderNamingDialog({ open, userId, products, models, mod
       <header className="wma-folder-naming-head">
         <div>
           <h2 id={titleId}>Đặt tên folder bằng AI</h2>
-          <p className="wma-hint">Tra cứu web và duyệt tên cho {folders.length} folder. Tên đã duyệt dùng cho Result hoặc cột D trong Excel.</p>
+          <p className="wma-hint">Tra cứu web và duyệt tên cho {folders.length} folder. Khi áp dụng, công cụ đổi tên cả thư mục gốc (bên ngoài Result) và dùng cho Result.</p>
         </div>
         <button type="button" className="wma-icon-btn" aria-label={busyLookup ? 'Thu gọn đặt tên folder' : 'Đóng đặt tên folder'}
           title={busyLookup ? 'Thu gọn, tiếp tục tra cứu' : 'Đóng và giữ bản nháp'} onClick={closeDialog}>×</button>
@@ -423,7 +427,7 @@ export default function FolderNamingDialog({ open, userId, products, models, mod
       <footer className="wma-picker-actions wma-folder-naming-footer">
         {!busy && awaitingReview > 0 && <p className="wma-hint wma-folder-footer-note">Còn {awaitingReview} dòng cần xác nhận hoặc sửa trước khi xuất.</p>}
         <button type="button" className="wm-btn-outline" disabled={!ready} onClick={exportNames}>Xuất Excel với tên AI</button>
-        <button type="button" className="wm-btn-primary" disabled={!ready} onClick={applyNames}>Áp dụng tên folder</button>
+        <button type="button" className="wm-btn-primary" disabled={!ready} onClick={applyNames}>{busy === 'apply' ? 'Đang đổi tên thư mục…' : 'Áp dụng tên folder'}</button>
       </footer>
     </dialog>
   );

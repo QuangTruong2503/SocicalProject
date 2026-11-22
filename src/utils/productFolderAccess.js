@@ -219,9 +219,147 @@ export async function scanParentFolder(parentHandle) {
   folders.sort((a, b) => naturalCompare(a.name, b.name));
   const products = [];
   for (const folder of folders) {
-    products.push(await scanProductFolder(folder, { relativePath: `${parentHandle.name}/${folder.name}` }));
+    const scan = await scanProductFolder(folder, { relativePath: `${parentHandle.name}/${folder.name}` });
+    products.push({ ...scan, parentHandle });
   }
   return { products, rootImages, namedSkipped };
+}
+
+/**
+ * Inspects "<resultRoot>/Result" (if present) and counts supported image files
+ * directly inside each product subfolder. Returns a Map keyed by lowercase
+ * folder name: { folderName, imageCount }.
+ */
+export async function inspectResultFolder(resultRoot) {
+  const summary = new Map();
+  if (!resultRoot) return summary;
+  let resultDir = null;
+  try {
+    for await (const entry of resultRoot.values()) {
+      if (entry.kind === 'directory' && entry.name.toLowerCase() === COLLECTION_FOLDER_NAME.toLowerCase()) {
+        resultDir = entry;
+        break;
+      }
+    }
+  } catch {
+    return summary;
+  }
+  if (!resultDir) return summary;
+  try {
+    for await (const productEntry of resultDir.values()) {
+      if (productEntry.kind !== 'directory') continue;
+      let imageCount = 0;
+      try {
+        for await (const fileEntry of productEntry.values()) {
+          if (fileEntry.kind === 'file' && !isSystemFile(fileEntry.name) && isSupportedImageName(fileEntry.name)) {
+            imageCount += 1;
+          }
+        }
+      } catch {
+        // Ignore unreadable subfolder; treat as 0 images.
+      }
+      summary.set(productEntry.name.toLowerCase(), { folderName: productEntry.name, imageCount });
+    }
+  } catch {
+    return summary;
+  }
+  return summary;
+}
+
+/** Returns a Map<lowercaseName, { name, kind }> of direct entries in a parent directory. */
+export async function listParentEntries(parentHandle) {
+  const entries = new Map();
+  for await (const entry of parentHandle.values()) {
+    entries.set(entry.name.toLowerCase(), { name: entry.name, kind: entry.kind, handle: entry });
+  }
+  return entries;
+}
+
+async function copyDirectoryContents(srcDir, dstDir) {
+  for await (const entry of srcDir.values()) {
+    if (entry.kind === 'file') {
+      const file = await entry.getFile();
+      const dstFile = await dstDir.getFileHandle(entry.name, { create: true });
+      let writable = null;
+      try {
+        writable = await dstFile.createWritable();
+        await writable.write(file);
+        await writable.close();
+      } catch (error) {
+        await writable?.abort?.().catch(() => {});
+        throw error;
+      }
+    } else if (entry.kind === 'directory') {
+      const subDst = await dstDir.getDirectoryHandle(entry.name, { create: true });
+      await copyDirectoryContents(entry, subDst);
+    }
+  }
+}
+
+/**
+ * Safely renames a direct child directory `oldName` → `newName` inside `parentHandle`.
+ * Uses native `move()` if supported, otherwise copies all files & subfolders into the
+ * new directory first and only removes `oldName` after the copy succeeds completely.
+ * On any copy error, cleans up the incomplete destination and keeps `oldName` intact.
+ */
+export async function renameChildDirectory(parentHandle, oldName, newName) {
+  if (!parentHandle) throw new FolderAccessError('rename_no_parent', 'Không có quyền truy cập thư mục cha để đổi tên thư mục gốc.');
+  if (oldName === newName) return parentHandle.getDirectoryHandle(oldName);
+
+  const oldHandle = await parentHandle.getDirectoryHandle(oldName);
+  const caseOnly = oldName.toLowerCase() === newName.toLowerCase();
+
+  // Check if another entry already occupies `newName` (case-insensitive) unless it's a case-only rename.
+  if (!caseOnly) {
+    const existing = await listParentEntries(parentHandle);
+    if (existing.has(newName.toLowerCase())) {
+      throw new FolderAccessError('rename_conflict', `Thư mục “${newName}” đã tồn tại trên máy.`);
+    }
+  }
+
+  // Try native DirectoryHandle.move() if the browser supports it.
+  if (typeof oldHandle.move === 'function') {
+    try {
+      await oldHandle.move(parentHandle, newName);
+      return await parentHandle.getDirectoryHandle(newName);
+    } catch (error) {
+      if (error?.name !== 'NotSupportedError' && error?.name !== 'TypeError') {
+        throw error;
+      }
+    }
+  }
+
+  // Case-only rename on case-insensitive filesystems (Windows/macOS) needs a temp hop.
+  if (caseOnly) {
+    const existing = await listParentEntries(parentHandle);
+    let tempName = `.wma-rename-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    while (existing.has(tempName.toLowerCase())) {
+      tempName = `.wma-rename-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    const tempDir = await renameChildDirectory(parentHandle, oldName, tempName);
+    try {
+      return await renameChildDirectory(parentHandle, tempDir.name, newName);
+    } catch (error) {
+      // Best-effort rollback to original name if the second hop fails.
+      await renameChildDirectory(parentHandle, tempDir.name, oldName).catch(() => {});
+      throw error;
+    }
+  }
+
+  // Standard safe copy-then-remove fallback.
+  let newDir = null;
+  try {
+    newDir = await parentHandle.getDirectoryHandle(newName, { create: true });
+    await copyDirectoryContents(oldHandle, newDir);
+  } catch (error) {
+    if (newDir) {
+      await parentHandle.removeEntry(newName, { recursive: true }).catch(() => {});
+    }
+    throw error;
+  }
+
+  await parentHandle.removeEntry(oldName, { recursive: true });
+  return newDir;
 }
 
 /**

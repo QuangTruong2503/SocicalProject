@@ -135,7 +135,7 @@ test('unsupported browser: explains the limit, no ZIP pretending to create Resul
   assert.equal(document.querySelector('a[href="/tools/watermark"]').textContent, '← Quay lại Watermark');
 });
 
-test('folder Excel export → reorder and edit → import updates AI and Result names, retaining source folders', async () => {
+test('folder Excel export → reorder and edit → import renames source folders outside Result and updates AI and Result names', async () => {
   globalThis.__aiRenameSession = { access_token: 'user-jwt', user: { id: USER.user.id } };
   const parent = makeTree('SanPham', { 'Máy khoan': imagesSpec(1), 'Máy mài': imagesSpec(1), 'Trống': {} });
   picks.push(parent);
@@ -143,22 +143,33 @@ test('folder Excel export → reorder and edit → import updates AI and Result 
   assert.equal(button('Xuất Excel tên folder'), undefined);
   await click(button('Chọn thư mục cha'));
   await waitFor(() => document.querySelectorAll('.wma-product').length === 3, 'folders added');
-  let downloaded;
-  const originalCreate = URL.createObjectURL;
-  const originalClick = dom.window.HTMLAnchorElement.prototype.click;
-  URL.createObjectURL = (blob) => { downloaded = blob; return 'blob:folder-excel'; };
-  dom.window.HTMLAnchorElement.prototype.click = () => {};
-  try {
-    await click(button('Xuất Excel tên folder'));
-    await waitFor(() => Boolean(downloaded), 'Excel exported');
-  } finally {
-    URL.createObjectURL = originalCreate;
-    dom.window.HTMLAnchorElement.prototype.click = originalClick;
-  }
-  const workbook = XLSX.read(await downloaded.arrayBuffer(), { type: 'array' });
+  // Default scope exports only the 2 selected folders; switching to "Tất cả" exports all 3.
+  const exportWorkbook = async () => {
+    let downloaded;
+    const originalCreate = URL.createObjectURL;
+    const originalClick = dom.window.HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = (blob) => {
+      if (blob?.type?.includes('spreadsheet')) downloaded = blob;
+      return 'blob:folder-excel';
+    };
+    dom.window.HTMLAnchorElement.prototype.click = () => {};
+    try {
+      await click(button('Xuất Excel tên folder'));
+      await waitFor(() => Boolean(downloaded), 'Excel exported');
+    } finally {
+      URL.createObjectURL = originalCreate;
+      dom.window.HTMLAnchorElement.prototype.click = originalClick;
+    }
+    return XLSX.read(await downloaded.arrayBuffer(), { type: 'array' });
+  };
+  const selectedWorkbook = await exportWorkbook();
+  const selectedRows = XLSX.utils.sheet_to_json(selectedWorkbook.Sheets[selectedWorkbook.SheetNames[0]], { header: 1 });
+  assert.equal(selectedRows.length, 3, 'default scope exports only selected folders');
+  await click(document.querySelector('[aria-label="Phạm vi đặt tên AI và xuất Excel"] button:last-child'));
+  const workbook = await exportWorkbook();
   const sheetName = workbook.SheetNames[0];
   const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1 });
-  assert.equal(rows.length, 4, 'exports unselected empty folders too');
+  assert.equal(rows.length, 4, 'all scope exports unselected empty folders too');
   assert.equal(new Set(rows.slice(1).map((row) => row[0])).size, 3);
   assert.ok(rows.slice(1).every((row) => text().includes(row[0])), 'IDs visible in product list');
   const updated = [rows[0], ...rows.slice(1).reverse().map((row) => [...row.slice(0, 3), `${row[2]} đã sửa`])];
@@ -177,16 +188,17 @@ test('folder Excel export → reorder and edit → import updates AI and Result 
   assert.deepEqual([...document.querySelectorAll('.wma-product-title label')].map((label) => label.textContent), ['Máy khoan', 'Máy mài', 'Trống']);
   await upload(updated);
   assert.deepEqual([...document.querySelectorAll('.wma-product-title label')].map((label) => label.textContent), ['Máy khoan đã sửa', 'Máy mài đã sửa', 'Trống đã sửa']);
-  assert.match(text(), /SanPham\/Máy khoan/);
+  assert.match(text(), /SanPham\/Máy khoan đã sửa/);
   assert.equal(document.querySelector('.wma-row-error[role="alert"]'), null);
+  assert.equal(parent.file('Máy khoan'), undefined, 'old source folder renamed');
+  assert.ok(parent.file('Máy khoan đã sửa').handle.file('IMG_1.jpg'), 'renamed source folder keeps files');
+  assert.ok(parent.file('Trống đã sửa'), 'empty folder also renamed on disk');
   await waitFor(() => !button('Bắt đầu xử lý').disabled, 'ready to start');
   await click(button('Bắt đầu xử lý'));
   await waitFor(() => /Hoàn tất/.test(document.querySelector('.wma-summary')?.textContent || ''), 'finished');
   assert.deepEqual(fetchCalls.map((call) => call.body.productName).sort(), ['Máy khoan đã sửa', 'Máy mài đã sửa']);
   assert.ok(parent.file('Result').handle.file('Máy khoan đã sửa'));
   assert.ok(parent.file('Result').handle.file('Máy mài đã sửa'));
-  assert.ok(parent.file('Máy khoan').handle.file('IMG_1.jpg'));
-  assert.equal(parent.file('Máy khoan đã sửa'), undefined);
   // Flush this run's delayed telemetry before the next test resets its mock log.
   await settle(1700);
 });
@@ -367,6 +379,8 @@ test('folder AI generates editable Excel names, remembers its own prompt and ask
   await render();
   await click(button('Chọn thư mục cha'));
   await waitFor(() => document.querySelectorAll('.wma-product').length === 3, 'folders added');
+  // Switch scope to "Tất cả" so the empty unselected folder "Chưa rõ" is also included.
+  await click(document.querySelector('[aria-label="Phạm vi đặt tên AI và xuất Excel"] button:last-child'));
   await click(button('Đặt tên folder bằng AI'));
   const dialog = () => document.querySelector('dialog[open]');
   assert.ok(dialog());
@@ -411,10 +425,71 @@ test('folder AI generates editable Excel names, remembers its own prompt and ask
     'Bosch GSK 190 mới': 'Máy cưa Bosch GKS 190', 'Kingtony 883524M1': 'Đầu tuýp Kingtony 883524M', 'Chưa rõ': 'Chưa rõ',
   });
   await click(button('Áp dụng tên folder'));
-  assert.equal(dialog(), null);
+  await waitFor(() => dialog() === null, 'dialog closed after disk rename');
   assert.deepEqual(new Set([...document.querySelectorAll('.wma-product-title label')].map((label) => label.textContent)), new Set(['Máy cưa Bosch GKS 190', 'Đầu tuýp Kingtony 883524M', 'Chưa rõ']));
-  assert.ok(parent.file('Bosch GSK 190 mới'));
-  assert.equal(parent.file('Máy cưa Bosch GKS 190'), undefined);
+  assert.equal(parent.file('Bosch GSK 190 mới'), undefined);
+  assert.ok(parent.file('Máy cưa Bosch GKS 190').handle.file('IMG_1.jpg'));
+  assert.ok(parent.file('Đầu tuýp Kingtony 883524M').handle.file('IMG_1.jpg'));
+});
+
+test('smart UI workflow: distinguishes processed/partial/new folders, filters list, scopes AI naming to selected unprocessed folders, and blocks duplicate renames', async () => {
+  globalThis.__aiRenameSession = { access_token: 'user-jwt', user: { id: USER.user.id } };
+  const parent = makeTree('SanPham', {
+    'Máy khoan Bosch GSB 13 RE': imagesSpec(2),
+    'Máy mài chạy dở': imagesSpec(2),
+    'may cat co 01': imagesSpec(1),
+    Result: {
+      'Máy khoan Bosch GSB 13 RE': { 'a.jpg': JPEG, 'b.jpg': JPEG },
+      'Máy mài chạy dở': { 'a.jpg': JPEG },
+    },
+  });
+  picks.push(parent);
+  respond = async ({ folders }) => Response.json({
+    items: folders.map(({ id, name }) => ({
+      folderId: id,
+      suggestedName: name === 'may cat co 01' ? 'Máy khoan Bosch GSB 13 RE' : 'Máy mài Makita 9553B',
+      issues: [],
+    })),
+    failed: [],
+  });
+  await render();
+  await click(button('Chọn thư mục cha'));
+  await waitFor(() => document.querySelectorAll('.wma-product').length === 3, 'all 3 folders shown');
+
+  assert.match(text(), /Đã xử lý \(2 ảnh trong Result\)/);
+  assert.match(text(), /Thiếu ảnh \(1\/2 trong Result\)/);
+  assert.match(text(), /2 sản phẩm · 3 ảnh đã chọn/);
+
+  // Filter to "Chưa xử lý" shows only the 2 unprocessed folders.
+  await click(document.querySelector('[aria-label="Lọc danh sách thư mục"] button:nth-child(2)'));
+  assert.equal(document.querySelectorAll('.wma-product').length, 2);
+  await click(document.querySelector('[aria-label="Lọc danh sách thư mục"] button:nth-child(3)'));
+  assert.equal(document.querySelectorAll('.wma-product').length, 1);
+  await click(document.querySelector('[aria-label="Lọc danh sách thư mục"] button:nth-child(1)'));
+  assert.equal(document.querySelectorAll('.wma-product').length, 3);
+
+  // AI naming defaults to selected (unprocessed) folders only — processed folder is NOT sent to AI.
+  await click(button('Đặt tên folder bằng AI'));
+  await click(button('Tra cứu và tạo tên'));
+  await waitFor(() => /2\/2 folder có kết quả/.test(document.querySelector('dialog[open]').textContent), 'only 2 selected folders queried');
+  assert.equal(fetchCalls[0].body.folders.length, 2);
+  assert.ok(fetchCalls[0].body.folders.every(({ name }) => name !== 'Máy khoan Bosch GSB 13 RE'));
+
+  // Applying a name that collides with the existing processed folder is rejected and keeps dialog open.
+  await click(button('Áp dụng tên folder'));
+  await waitFor(() => Boolean(document.querySelector('dialog[open] [role="alert"]')), 'conflict error shown in dialog');
+  assert.match(document.querySelector('dialog[open] [role="alert"]').textContent, /bị trùng|đã có sẵn/);
+  assert.ok(parent.file('may cat co 01'), 'source folder untouched on conflict');
+
+  // Fix the conflicting name and apply again → renames both source folders on disk!
+  const inputs = [...document.querySelectorAll('dialog[open] tbody input[type="text"]')];
+  const conflictInput = inputs.find((input) => input.value === 'Máy khoan Bosch GSB 13 RE');
+  await edit(conflictInput, 'Máy cắt cỏ Honda GX35');
+  await click(button('Áp dụng tên folder'));
+  await waitFor(() => document.querySelector('dialog[open]') === null, 'dialog closed after valid rename');
+  assert.ok(parent.file('Máy cắt cỏ Honda GX35').handle.file('IMG_1.jpg'));
+  assert.equal(parent.file('may cat co 01'), undefined);
+  assert.ok(parent.file('Máy mài Makita 9553B').handle.file('IMG_1.jpg'));
 });
 
 test('parent folder → AI names per folder → files in Result/product, with summary and report', async () => {

@@ -111,8 +111,24 @@
   color: var(--wm-text-muted);
   font-size: 0.9rem;
 }
+.wma-page .wma-list-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .wma-page .wma-list-head strong { color: var(--wm-text); }
 .wma-page .wma-check-all { display: inline-flex; align-items: center; gap: 8px; color: var(--wm-text); font-weight: 500; }
+.wma-page .wma-list-filters,
+.wma-page .wma-scope-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wma-page .wma-filter-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--wm-border);
+  border-radius: 6px;
+  color: var(--wm-text);
+  background: var(--wm-card);
+  font: inherit;
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+.wma-page .wma-filter-btn[aria-pressed="true"] { border-color: var(--wm-primary); background: var(--wm-primary-soft); font-weight: 500; }
+.wma-page .wma-filter-btn span { margin-inline-start: 4px; font-variant-numeric: tabular-nums; color: var(--wm-text-muted); }
+.wma-page .wma-filter-btn:disabled { cursor: not-allowed; opacity: 0.5; }
 .wma-page .wma-product-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; overflow-y: auto; max-height: 50vh; }
 .wma-page .wma-product {
   display: grid;
@@ -125,6 +141,7 @@
   background: var(--wm-surface-glass);
 }
 .wma-page .wma-product.is-selected { border-color: var(--wm-primary); background: var(--wm-primary-soft); }
+.wma-page .wma-product.is-processed { opacity: 0.72; }
 .wma-page .wma-product-check,
 .wma-page .wma-check-all input { width: 1.1rem; height: 1.1rem; margin: 0.2rem 0 0; accent-color: var(--wm-primary); }
 .wma-page .wma-product-body { display: grid; gap: 4px; min-width: 0; }
@@ -279,9 +296,12 @@
   font-weight: 500;
   white-space: nowrap;
 }
-.wma-page .wma-chip--processing { --wma-tone: var(--wm-primary); }
-.wma-page .wma-chip--done { --wma-tone: var(--wm-success); }
+.wma-page .wma-chip--processing,
+.wma-page .wma-chip--result-new { --wma-tone: var(--wm-primary); }
+.wma-page .wma-chip--done,
+.wma-page .wma-chip--result-done { --wma-tone: var(--wm-success); }
 .wma-page .wma-chip--partial,
+.wma-page .wma-chip--result-partial,
 .wma-page .wma-chip--review,
 .wma-page .wma-chip--blocked { --wma-tone: var(--wm-warning); }
 .wma-page .wma-chip--error { --wma-tone: var(--wm-danger); }

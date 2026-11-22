@@ -11,13 +11,20 @@
 
 Ví dụ chọn thư mục cha `SanPham`: `SanPham/Máy khoan Bosch GSB 13 RE/IMG_001.jpg` → `SanPham/Result/Máy khoan Bosch GSB 13 RE/may-khoan-bosch-gsb-13-re-goc-nhin-mat-truoc.jpg`.
 
-### Đổi tên sản phẩm bằng Excel
+### Đổi tên sản phẩm bằng Excel và nhận diện thư mục đã xử lý
 
-Sau khi chọn thư mục cha (hoặc thêm/kéo thả sản phẩm), bấm **Xuất Excel tên folder** để tải toàn bộ danh sách, kể cả sản phẩm bỏ chọn hoặc không có ảnh. File gồm **ID folder**, **Đường dẫn nguồn**, **Tên folder hiện tại**, **Tên folder mới**. Sửa cột **Tên folder mới**, giữ nguyên **ID folder**, rồi bấm **Nhập Excel tên folder** trong cùng phiên trang đang mở. Có thể sắp xếp dòng/cột hoặc xóa những dòng không cần đổi; những sản phẩm không có trong Excel giữ nguyên tên.
+Khi chọn thư mục cha (hoặc nơi lưu `Result`), công cụ tự đối chiếu từng thư mục sản phẩm với các thư mục con bên trong `Result/`:
+- **Đã xử lý**: đã có thư mục trùng tên trong `Result` với số ảnh ≥ số ảnh nguồn → tự bỏ tick chọn để tránh chạy lại tốn AI.
+- **Thiếu ảnh**: đã có trong `Result` nhưng ít ảnh hơn thư mục nguồn (chạy dở hoặc mới thêm ảnh) → gắn nhãn cảnh báo và giữ tick chọn.
+- **Mới**: chưa có trong `Result` → gắn nhãn `Mới` và tự tick chọn.
 
-Tên nhập áp dụng cho tên sản phẩm gửi AI và `Result/<Tên folder mới>`, giữ nguyên tên/đường dẫn folder nguồn. ID riêng giúp phân biệt các folder cùng tên; ID được giữ khi quét lại nhưng thay khi xóa/thêm lại hoặc tải lại trang, nên cần xuất lại file trong những trường hợp đó. Danh sách hiển thị ID và tên folder kết quả để đối chiếu.
+Danh sách có bộ lọc nhanh (**Tất cả / Chưa xử lý / Đã xử lý**) và nút **Chỉ chọn chưa xử lý**. Mặc định, **Đặt tên folder bằng AI** và **Xuất Excel tên folder** chỉ áp dụng cho các thư mục **Đang chọn** (có nút chuyển sang **Tất cả** khi cần).
 
-Toàn bộ file phải hợp lệ trước khi áp dụng: báo dòng lỗi nếu thiếu/trùng/lạ ID, tên trống, quá dài, có ký tự đường dẫn/ký tự cấm/tên dành riêng của Windows, hoặc dùng công thức cho ID/tên mới. Folder kết quả trùng tên tiếp tục được phân biệt bằng hậu tố `(2)`, `(3)` như hiện tại. Không nhập/xuất Excel khi đang chạy, dừng, quét hoặc cấp quyền. Khi có tên thay đổi, lượt cũ và tên AI đã nhớ được đặt lại; bấm **Bắt đầu xử lý** để chạy theo tên mới. Các file đã lưu trên máy được giữ lại.
+Bấm **Xuất Excel tên folder** để tải danh sách gồm **ID folder**, **Đường dẫn nguồn**, **Tên folder hiện tại**, **Tên folder mới**. Sửa cột **Tên folder mới**, giữ nguyên **ID folder**, rồi bấm **Nhập Excel tên folder** trong cùng phiên trang đang mở. Có thể sắp xếp dòng/cột hoặc xóa những dòng không cần đổi; những sản phẩm không có trong Excel giữ nguyên tên.
+
+Khi áp dụng tên mới (từ hộp thoại AI hoặc nhập Excel), công cụ **đổi tên ngay cả thư mục gốc bên ngoài `Result`** (với các thư mục được thêm qua **Chọn thư mục cha** và có quyền ghi) đồng thời cập nhật tên sản phẩm gửi AI và `Result/<Tên folder mới>`, giúp lần quét sau tự nhận diện chính xác thư mục nào đã xử lý và thư mục nào mới. Với các thư mục thêm lẻ hoặc kéo thả (trình duyệt không cấp quyền thư mục cha), tên mới chỉ áp dụng cho `Result` kèm thông báo gợi ý dùng **Chọn thư mục cha**.
+
+Toàn bộ danh sách phải hợp lệ trước khi áp dụng: báo lỗi và **không đổi tên** nếu thiếu/trùng/lạ ID, tên trống, quá dài, có ký tự cấm/tên dành riêng của Windows, dùng công thức, **trùng tên giữa các dòng đổi tên**, hoặc **trùng với thư mục/file khác đang có sẵn bên ngoài `Result`**. Không nhập/xuất hoặc đổi tên khi đang chạy, dừng, quét hoặc cấp quyền. Khi có tên thay đổi, lượt cũ và tên AI đã nhớ được đặt lại; bấm **Bắt đầu xử lý** để chạy theo tên mới. Các file đã lưu trên máy được giữ lại.
 
 Bấm **Đặt tên folder bằng AI** để tra cứu web cho toàn bộ danh sách. Prompt tiếng Việt có thể chỉnh, tự lưu trong trình duyệt và có nút khôi phục mặc định. Kiểm tra tên, số ký tự, nguồn và ghi chú trong bảng. Nếu tên cũ có nhãn “thực tế”, “mới” hoặc AI phát hiện hậu tố model lạ, chọn cách xử lý ở dòng tương ứng. Tên không tra được dùng tên cũ. Sửa thủ công nếu tên đó vượt 40 ký tự hoặc không hợp lệ. **Xuất Excel với tên AI** điền tên đã duyệt vào cột D. **Áp dụng tên folder** cập nhật tên dùng khi tạo `Result` trong phiên hiện tại.
 

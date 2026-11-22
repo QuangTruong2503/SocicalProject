@@ -76,38 +76,63 @@ function setup({ picks = [], ai = describeAll, now } = {}) {
 
 const resultDir = (root, name) => root.file('Result')?.handle.file(name)?.handle;
 
-test('Excel IDs survive rescans, reject stale sessions, and imported names drive AI and distinct Result folders', async () => {
-  const parent = makeTree('Cha', { 'Máy khoan': imagesSpec(1), 'Máy mài': imagesSpec(1) });
+test('Excel IDs survive rescans, reject stale sessions and duplicates, and rename source folders outside Result', async () => {
+  const parent = makeTree('Cha', { 'Máy khoan': imagesSpec(1), 'Máy mài': imagesSpec(1), 'Tồn tại sẵn': imagesSpec(1) });
   const { runner, snap, log, resultRoot } = setup({ picks: [parent] });
   await runner.addParentFolder();
   const original = snap().products;
-  assert.equal(new Set(original.map((product) => product.excelId)).size, 2);
-  runner.applyFolderNames(original.slice().reverse().map((product) => ({ id: product.excelId, name: 'Cùng tên mới', rowNumber: 2 })));
-  assert.deepEqual(snap().products.map((product) => product.name), ['Cùng tên mới', 'Cùng tên mới']);
-  assert.deepEqual(snap().products.map((product) => product.relativePath), ['Cha/Máy khoan', 'Cha/Máy mài']);
-  assert.deepEqual(snap().products.map((product) => product.folderName), ['Máy khoan', 'Máy mài']);
+  assert.equal(new Set(original.map((product) => product.excelId)).size, 3);
+
+  // Duplicate target names in the same batch are rejected without modifying anything.
+  await assert.rejects(
+    () => runner.applyFolderNames(original.slice(0, 2).map((product, idx) => ({ id: product.excelId, name: 'Cùng tên mới', rowNumber: idx + 2 }))),
+    /bị trùng/,
+  );
+  assert.ok(parent.file('Máy khoan'));
+  assert.ok(parent.file('Máy mài'));
+
+  // Renaming onto an existing folder in the same parent is also rejected.
+  await assert.rejects(
+    () => runner.applyFolderNames([{ id: original[0].excelId, name: 'Tồn tại sẵn', rowNumber: 2 }]),
+    /bị trùng|đã có sẵn/,
+  );
+
+  // Valid distinct renames rename both the source folders on disk and Result targets.
+  await runner.applyFolderNames([
+    { id: original[0].excelId, name: 'Khoan Bosch mới', rowNumber: 2 },
+    { id: original[1].excelId, name: 'Mài Makita mới', rowNumber: 3 },
+  ]);
+  assert.deepEqual(snap().products.slice(0, 2).map((product) => product.name), ['Khoan Bosch mới', 'Mài Makita mới']);
+  assert.deepEqual(snap().products.slice(0, 2).map((product) => product.relativePath), ['Cha/Khoan Bosch mới', 'Cha/Mài Makita mới']);
+  assert.deepEqual(snap().products.slice(0, 2).map((product) => product.folderName), ['Khoan Bosch mới', 'Mài Makita mới']);
+  assert.equal(parent.file('Máy khoan'), undefined);
+  assert.equal(parent.file('Máy mài'), undefined);
+  assert.ok(parent.file('Khoan Bosch mới').handle.file('IMG_1.jpg'));
+  assert.ok(parent.file('Mài Makita mới').handle.file('IMG_1.jpg'));
+
   await runner.rescanProduct(original[0].id);
   assert.equal(snap().products[0].excelId, original[0].excelId);
-  assert.equal(snap().products[0].name, 'Cùng tên mới');
+  assert.equal(snap().products[0].name, 'Khoan Bosch mới');
   assert.equal((await runner.start(CONFIG)).ok, true);
   await runner.idle();
-  assert.deepEqual(log.ai.map((call) => call.productName), ['Cùng tên mới', 'Cùng tên mới']);
-  assert.equal(resultDir(resultRoot, 'Cùng tên mới').children.size, 1);
-  assert.equal(resultDir(resultRoot, 'Cùng tên mới (2)').children.size, 1);
-  assert.ok(parent.file('Máy khoan'));
-  assert.equal(parent.file('Cùng tên mới'), undefined);
+  assert.ok(log.ai.some((call) => call.productName === 'Khoan Bosch mới'));
+  assert.ok(log.ai.some((call) => call.productName === 'Mài Makita mới'));
+  assert.equal(resultDir(resultRoot, 'Khoan Bosch mới').children.size, 1);
+  assert.equal(resultDir(resultRoot, 'Mài Makita mới').children.size, 1);
 
   const before = snap().products.map((product) => product.name);
-  assert.throws(() => runner.applyFolderNames([
+  await assert.rejects(() => runner.applyFolderNames([
     { id: original[0].excelId, name: 'Hợp lệ', rowNumber: 2 },
     { id: 'unknown', name: 'Sai', rowNumber: 3 },
   ]), /ID folder/);
   assert.deepEqual(snap().products.map((product) => product.name), before);
   assert.equal(snap().run.state, 'finished');
-  runner.applyFolderNames([{ id: original[0].excelId, name: 'Tên lần hai', rowNumber: 2 }]);
+  await runner.applyFolderNames([{ id: original[0].excelId, name: 'Tên lần hai', rowNumber: 2 }]);
   assert.equal(snap().run, null);
   assert.equal(runner.resume().ok, false);
   assert.ok(snap().products.every((product) => product.images.every((image) => image.suggestion === null && image.outputName === null)));
+  assert.equal(parent.file('Khoan Bosch mới'), undefined);
+  assert.ok(parent.file('Tên lần hai').handle.file('IMG_1.jpg'));
   await runner.start(CONFIG);
   await runner.idle();
   assert.ok(log.ai.some((call) => call.productName === 'Tên lần hai'));
@@ -115,7 +140,7 @@ test('Excel IDs survive rescans, reject stale sessions, and imported names drive
 
   const other = setup({ picks: [parent] });
   await other.runner.addParentFolder();
-  assert.throws(() => other.runner.applyFolderNames([{ id: original[0].excelId, name: 'Sai phiên', rowNumber: 2 }]), /ID folder/);
+  await assert.rejects(() => other.runner.applyFolderNames([{ id: original[0].excelId, name: 'Sai phiên', rowNumber: 2 }]), /ID folder/);
 });
 
 test('import cannot change a running queue or cached writers', async () => {
@@ -124,10 +149,63 @@ test('import cannot change a running queue or cached writers', async () => {
   await runner.addProductFolder();
   const product = snap().products[0];
   await runner.start(CONFIG);
-  assert.throws(() => runner.applyFolderNames([{ id: product.excelId, name: 'Tên mới', rowNumber: 2 }]), /Đang xử lý/);
+  await assert.rejects(() => runner.applyFolderNames([{ id: product.excelId, name: 'Tên mới', rowNumber: 2 }]), /Đang xử lý/);
   assert.equal(snap().products[0].name, 'Máy khoan');
   pending.resolve();
   await runner.idle();
+});
+
+test('smart Result detection: marks processed, partial, and new folders and auto-unchecks processed ones', async () => {
+  const parent = makeTree('SanPham', {
+    'Đã xong': imagesSpec(2),
+    'Chạy dở': imagesSpec(3),
+    'Sản phẩm mới': imagesSpec(2),
+    Result: {
+      'đã xong': { 'a.jpg': JPEG, 'b.jpg': JPEG },
+      'Chạy dở': { 'a.jpg': JPEG },
+    },
+  });
+  const { runner, snap } = setup({ picks: [parent] });
+  runner.setResultRoot(null);
+  await runner.addParentFolder();
+  const byName = Object.fromEntries(snap().products.map((product) => [product.folderName, product]));
+  assert.equal(byName['Đã xong'].resultState, 'processed');
+  assert.equal(byName['Đã xong'].resultImageCount, 2);
+  assert.equal(byName['Đã xong'].selected, false, 'already processed folder is auto-unselected');
+  assert.equal(byName['Chạy dở'].resultState, 'partial');
+  assert.equal(byName['Chạy dở'].resultImageCount, 1);
+  assert.equal(byName['Chạy dở'].selected, true, 'partial folder stays selected');
+  assert.equal(byName['Sản phẩm mới'].resultState, 'new');
+  assert.equal(byName['Sản phẩm mới'].resultImageCount, 0);
+  assert.equal(byName['Sản phẩm mới'].selected, true, 'new folder is selected');
+
+  // Selecting all then clicking selectUnprocessed re-excludes processed folders.
+  runner.setAllSelected(true);
+  assert.equal(snap().products.every((product) => product.selected), true);
+  runner.selectUnprocessed();
+  const after = Object.fromEntries(snap().products.map((product) => [product.folderName, product]));
+  assert.equal(after['Đã xong'].selected, false);
+  assert.equal(after['Chạy dở'].selected, true);
+  assert.equal(after['Sản phẩm mới'].selected, true);
+});
+
+test('swapped and case-only source folder renames succeed without collision', async () => {
+  const parent = makeTree('Cha', {
+    'Folder A': imagesSpec(1),
+    'Folder B': imagesSpec(1),
+    'may khoan': imagesSpec(1),
+  });
+  const { runner, snap } = setup({ picks: [parent] });
+  await runner.addParentFolder();
+  const byName = Object.fromEntries(snap().products.map((product) => [product.folderName, product]));
+  await runner.applyFolderNames([
+    { id: byName['Folder A'].excelId, name: 'Folder B', rowNumber: 2 },
+    { id: byName['Folder B'].excelId, name: 'Folder A', rowNumber: 3 },
+    { id: byName['may khoan'].excelId, name: 'May Khoan', rowNumber: 4 },
+  ]);
+  assert.ok(parent.file('Folder A').handle.file('IMG_1.jpg'));
+  assert.ok(parent.file('Folder B').handle.file('IMG_1.jpg'));
+  assert.equal(parent.file('May Khoan').handle.name, 'May Khoan');
 });
 const namesIn = (root, name) => [...(resultDir(root, name)?.children.keys() ?? [])].sort();
 const product = (snap, name) => snap().products.find((item) => item.name === name);

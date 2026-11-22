@@ -113,6 +113,7 @@ export default function WatermarkAuto() {
   const [folderExcelMessage, setFolderExcelMessage] = useState(null);
   const [folderNamingOpen, setFolderNamingOpen] = useState(false);
   const [folderNamingStatus, setFolderNamingStatus] = useState(null);
+  const [namingScope, setNamingScope] = useState('selected');
   const folderNamingTrigger = useRef(null);
   const [visitorId] = useState(() => getOrCreateWatermarkVisitorId());
   const userId = user?.id ?? null;
@@ -189,7 +190,7 @@ export default function WatermarkAuto() {
     onSegmentEnd: handleSegmentEnd,
     onAccessRejected: aiAccess.reportRejection,
   });
-  const { products, run, notices, picking, granting, support, resultRootName, resultPermission } = snapshot;
+  const { products, run, notices, picking, granting, renaming, support, resultRootName, resultPermission } = snapshot;
   const locked = run?.state === 'running' || run?.state === 'stopping';
   const now = useTicker(Boolean(run?.pause?.until));
 
@@ -265,6 +266,10 @@ export default function WatermarkAuto() {
   const availableModels = IMAGE_NAME_MODELS.filter(({ id }) => aiAccess.models.includes(id));
   const selectedModel = availableModels.some(({ id }) => id === model) ? model : availableModels[0]?.id ?? '';
   const selectedProducts = products.filter((product) => product.selected);
+  const namingProducts = useMemo(
+    () => (namingScope === 'selected' && selectedProducts.length > 0 ? selectedProducts : products),
+    [namingScope, selectedProducts, products],
+  );
   const selectedImageCount = selectedProducts.reduce((sum, product) => sum + product.imageIds.length, 0);
   const missingPermission = selectedProducts.filter((product) => product.permission !== 'granted');
   const runProducts = run ? products.filter((product) => run.productIds.includes(product.id)) : [];
@@ -292,14 +297,14 @@ export default function WatermarkAuto() {
   if (prompt.length > IMAGE_NAME_LIMITS.maxPromptLength) blockers.push(`Prompt tối đa ${IMAGE_NAME_LIMITS.maxPromptLength} ký tự.`);
   if (!engine || !optionsHydrated) blockers.push('Đang chuẩn bị bộ xử lý ảnh…');
   if (folderNamingBusy && !folderNamingOpen) blockers.push('Đang xử lý bản nháp tên folder. Mở hộp thoại để xem tiến độ hoặc tạm dừng.');
-  const canStart = blockers.length === 0 && !locked && !picking && !granting && !starting && !folderExcelBusy && !folderNamingOpen;
+  const canStart = blockers.length === 0 && !locked && !picking && !granting && !renaming && !starting && !folderExcelBusy && !folderNamingOpen;
 
   const handleExportFolderNames = async () => {
     setFolderExcelBusy(true);
     setFolderExcelMessage(null);
     try {
       const { exportFolderNamesToExcel } = await import('../utils/watermarkAutoFolderExcel.js');
-      exportFolderNamesToExcel(products);
+      exportFolderNamesToExcel(namingProducts);
     } catch (error) {
       setFolderExcelMessage(error.message || 'Không thể xuất Excel. Hãy thử lại.');
     } finally {
@@ -307,10 +312,11 @@ export default function WatermarkAuto() {
     }
   };
 
-  const applyFolderNames = (rows) => {
-    const result = runner.applyFolderNames(rows);
+  const applyFolderNames = async (rows) => {
+    const result = await runner.applyFolderNames(rows);
     if (!result.changed) toast.info('Tên folder không có thay đổi.');
     setStartError(null);
+    return result;
   };
 
   const handleImportFolderNames = async (file) => {
@@ -318,7 +324,7 @@ export default function WatermarkAuto() {
     setFolderExcelMessage(null);
     try {
       const { parseFolderNameFile } = await import('../utils/watermarkAutoFolderExcel.js');
-      applyFolderNames(await parseFolderNameFile(file));
+      await applyFolderNames(await parseFolderNameFile(file));
     } catch (error) {
       setFolderExcelMessage(error.message || 'Không thể nhập Excel. Hãy kiểm tra file và thử lại.');
     } finally {
@@ -422,10 +428,13 @@ export default function WatermarkAuto() {
               notices={notices}
               picking={picking}
               granting={granting}
+              renaming={renaming}
               locked={locked || starting || folderExcelBusy || folderNamingOpen}
               excelBusy={folderExcelBusy}
               excelError={folderExcelMessage}
               namingStatus={namingStatus}
+              namingScope={namingScope}
+              onNamingScopeChange={setNamingScope}
               onExportFolderNames={handleExportFolderNames}
               onImportFolderNames={handleImportFolderNames}
               onSuggestFolderNames={(event) => {
@@ -441,6 +450,7 @@ export default function WatermarkAuto() {
               onRemove={(id) => runner.removeProduct(id)}
               onToggle={(id, selected) => runner.setSelected(id, selected)}
               onToggleAll={(selected) => runner.setAllSelected(selected)}
+              onSelectUnprocessed={() => runner.selectUnprocessed()}
               onRequestPermission={(id) => runner.requestPermission(id)}
               onRequestAllPermissions={() => runner.requestAllPermissions()}
               onRescan={(id) => runner.rescanProduct(id)}
@@ -456,7 +466,7 @@ export default function WatermarkAuto() {
                 </div>
               </header>
 
-              <div className="wma-config" inert={locked || folderExcelBusy || undefined}>
+              <div className="wma-config" inert={locked || renaming || folderExcelBusy || undefined}>
                 <div className="wma-config-col">
                   <LogoUploader logoUrl={logoUrl} logoName={logoName} onLogoChange={handleLogoChange} onImagePreview={setZoomLogo} />
                   <div inert={!optionsHydrated || undefined}>
@@ -573,7 +583,7 @@ export default function WatermarkAuto() {
 
             <AutoProcessingProgress
               run={run}
-              busy={picking || granting || folderExcelBusy || folderNamingOpen || folderNamingBusy}
+              busy={picking || granting || renaming || folderExcelBusy || folderNamingOpen || folderNamingBusy}
               runProducts={runProducts}
               canStart={canStart}
               blockers={blockers}
@@ -594,7 +604,7 @@ export default function WatermarkAuto() {
           key={userId ?? 'anonymous'}
           open={folderNamingOpen}
           userId={userId}
-          products={products}
+          products={namingProducts}
           models={availableModels}
           model={selectedModel}
           accessMessage={accessCopy?.message}

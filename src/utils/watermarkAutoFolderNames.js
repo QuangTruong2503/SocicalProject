@@ -25,6 +25,67 @@ export function prepareFolderNameChanges(rows, products) {
     }
     const nameError = validateProductName(normalizeProductName(folderName));
     if (nameError) throw new Error(`${prefix}${nameError.replace('Hãy đổi tên thư mục trên máy rồi chọn lại.', 'Hãy sửa cột “Tên folder mới” trong Excel.')}`);
-    return { product, folderName, name: normalizeProductName(folderName) };
+    return { product, folderName, name: normalizeProductName(folderName), rowNumber };
   });
+}
+
+/**
+ * Rejects duplicate target names within the rename batch, collisions with other
+ * products in the current list, and collisions with existing entries on disk
+ * inside each parent directory (outside Result).
+ * @param {Array<{ product: object, folderName: string, name: string, rowNumber?: number }>} changes
+ * @param {Array<object>} allProducts
+ * @param {Map<object, Map<string, { name: string, kind: string }>>} [parentEntriesByHandle]
+ */
+export function validateFolderRenameConflicts(changes, allProducts, parentEntriesByHandle = new Map()) {
+  if (!changes.length) return;
+  const changeById = new Map(changes.map((item) => [item.product.id, item]));
+  const seenTargets = new Map();
+
+  for (const item of changes) {
+    const prefix = item.rowNumber ? `Dòng ${item.rowNumber}: ` : '';
+    const key = item.folderName.toLowerCase();
+    if (seenTargets.has(key)) {
+      throw new Error(`${prefix}tên folder “${item.folderName}” bị trùng với một folder khác trong danh sách đổi tên. Hãy sửa để tránh ghi đè hoặc gộp nhầm.`);
+    }
+    seenTargets.set(key, item);
+  }
+
+  for (const item of changes) {
+    const prefix = item.rowNumber ? `Dòng ${item.rowNumber}: ` : '';
+    const key = item.folderName.toLowerCase();
+    for (const other of allProducts) {
+      if (other.id === item.product.id) continue;
+      const otherFinalName = changeById.get(other.id)?.folderName ?? getOutputFolderName(other);
+      if (otherFinalName.toLowerCase() === key) {
+        throw new Error(`${prefix}tên folder “${item.folderName}” bị trùng với thư mục sản phẩm “${otherFinalName}” đang có trong danh sách. Hãy chọn tên khác.`);
+      }
+    }
+  }
+
+  // Group changes by parentHandle to check against existing disk entries.
+  const byParent = new Map();
+  for (const item of changes) {
+    if (!item.product.parentHandle) continue;
+    const list = byParent.get(item.product.parentHandle) ?? [];
+    list.push(item);
+    byParent.set(item.product.parentHandle, list);
+  }
+
+  for (const [parentHandle, items] of byParent) {
+    const entries = parentEntriesByHandle.get(parentHandle);
+    if (!entries) continue;
+    const vacating = new Set(items.map((item) => item.product.folderName.toLowerCase()));
+    for (const item of items) {
+      const prefix = item.rowNumber ? `Dòng ${item.rowNumber}: ` : '';
+      const targetKey = item.folderName.toLowerCase();
+      const selfKey = item.product.folderName.toLowerCase();
+      if (targetKey === selfKey) continue;
+      const existing = entries.get(targetKey);
+      if (existing && !vacating.has(targetKey)) {
+        const label = existing.kind === 'directory' ? 'thư mục' : 'file';
+        throw new Error(`${prefix}bên ngoài Result đã có sẵn ${label} “${existing.name}”. Hãy chọn tên khác để tránh ghi đè hoặc gộp nhầm.`);
+      }
+    }
+  }
 }
