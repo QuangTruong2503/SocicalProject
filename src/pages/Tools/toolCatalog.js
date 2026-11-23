@@ -38,18 +38,6 @@ export const TOOL_CATALOG = [
     previewTitle: 'Đúng định dạng, gọn công việc.',
     steps: ['Chọn tệp', 'Chuyển đổi', 'Tải xuống'],
   },
-  {
-    id: 'haravan-upload',
-    name: 'Upload Ảnh Haravan',
-    category: 'Haravan',
-    description: 'Quét thư mục cục bộ và tự động upload hàng loạt ảnh lên Haravan Files qua Playwright, theo dõi realtime và xuất link CDN.',
-    path: '/tools/haravan-upload',
-    keywords: 'haravan upload ảnh hàng loạt cdn hstatic playwright batch thư mục local',
-    local: true,
-    icon: 'upload',
-    previewTitle: 'Tải ảnh hàng loạt lên Haravan.',
-    steps: ['Đăng nhập', 'Quét thư mục', 'Xuất CDN'],
-  },
 ];
 
 export function filterTools(tools, query, category) {

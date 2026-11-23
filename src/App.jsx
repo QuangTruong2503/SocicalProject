@@ -38,7 +38,6 @@ const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'));
 const FileConvertPage = lazy(() => import('./pages/FileConvert/FileConvertPage.jsx'));
 const ToolsPage = lazy(() => import('./pages/Tools/ToolsPage.jsx'));
 const ClearVideoPage = lazy(() => import('./pages/Tools/ClearVideoPage.jsx'));
-const HaravanUploadPage = lazy(() => import('./pages/Tools/HaravanUploadPage.jsx'));
 
 function ToolCard({ icon, title, description, link }) {
   return (
@@ -242,7 +241,6 @@ export default function App() {
             <Route path="/" element={<HomePage />} />
             <Route path="/tools" element={<ToolsPage />} />
             <Route path="/tools/clear-video" element={<ClearVideoPage />} />
-            <Route path="/tools/haravan-upload" element={<HaravanUploadPage />} />
             <Route path="/watermark" element={<ToolRedirect to="/tools/watermark" />} />
             <Route path="/watermark/auto" element={<ToolRedirect to="/tools/watermark/auto" />} />
             <Route path="/tools/chuyen-doi-file" element={<FileConvertPage />} />
