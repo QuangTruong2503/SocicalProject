@@ -9,10 +9,18 @@ import ImageLightbox from '../components/watermark/ImageLightbox';
 import ProductFolderPicker from '../components/watermark/auto/ProductFolderPicker.jsx';
 import FolderNamingDialog from '../components/watermark/auto/FolderNamingDialog.jsx';
 import AutoProcessingProgress from '../components/watermark/auto/AutoProcessingProgress.jsx';
+import StoreManagerPanel from '../components/watermark/auto/StoreManagerPanel.jsx';
+import SavedProductsInspector from '../components/watermark/auto/SavedProductsInspector.jsx';
 import { useAuth } from '../hooks/useAuth.js';
 import { useAiNamingAccess } from '../hooks/useAiNamingAccess.js';
 import { useWatermarkAutoProcessor } from '../hooks/useWatermarkAutoProcessor.js';
-import { loadWatermarkOptions, saveWatermarkOptions } from '../hooks/useIndexedDB.js';
+import {
+  clearStoreResultRoot,
+  loadStoreResultRoot,
+  loadWatermarkOptions,
+  saveStoreResultRoot,
+  saveWatermarkOptions,
+} from '../hooks/useIndexedDB.js';
 import { createWatermarkEngine } from '../utils/watermarkEngine.js';
 import { DEFAULT_OPTIONS, mergeWatermarkOptions } from '../utils/watermarkOptions.js';
 import {
@@ -32,6 +40,18 @@ import {
   reportRowsToCsvRows,
   reportToText,
 } from '../utils/watermarkAutoNaming.js';
+import {
+  MULTI_STORE_CSV_HEADER,
+  multiStoreItemsToCsvRows,
+  multiStoreItemsToText,
+} from '../utils/watermarkAutoStores.js';
+import {
+  deleteWatermarkStore,
+  listWatermarkStores,
+  resolveStoreLogoObjectUrl,
+  saveWatermarkStore,
+} from '../services/watermarkStoreService.js';
+import { getWritePermission, isResultFolderName, pickDirectory } from '../utils/productFolderAccess.js';
 import { downloadCsv } from '../utils/csv.js';
 import { getUserDisplayName } from '../utils/userProfile.js';
 import { getOrCreateWatermarkVisitorId } from '../utils/watermarkVisitor.js';
@@ -43,6 +63,7 @@ import '../styles/WatermarkAuto.css';
 
 const SOURCE_PAGE = 'watermark/auto';
 const OUTPUT_SIZE_KEY = 'watermark_auto_output_size';
+const SELECTED_STORES_KEY = 'watermark_auto_selected_stores';
 const OUTPUT_SIZES = [
   { id: '800x600', label: '800 × 600 px' },
   { id: 'original', label: 'Kích thước gốc' },
@@ -60,6 +81,8 @@ const START_ERRORS = {
   no_images: 'Chưa chọn sản phẩm nào có ảnh hợp lệ.',
   result_root: 'Chọn nơi lưu Result trước khi bắt đầu.',
   result_permission: 'Cần cấp quyền ghi vào nơi lưu Result.',
+  store_logo: 'Một cửa hàng đang chọn chưa có logo. Quản trị viên hãy tải logo cho cửa hàng đó trước khi chạy.',
+  all_processed: 'Mọi ảnh của các sản phẩm & cửa hàng đang chọn đã được lưu sẵn. Tắt “Bỏ qua ảnh đã có sẵn” nếu bạn muốn xuất lại.',
   auth: 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại rồi chọn lại thư mục.',
 };
 
@@ -71,6 +94,17 @@ function loadOutputSize() {
     // Default below.
   }
   return '800x600';
+}
+
+function loadSavedStoreSelection() {
+  try {
+    const raw = localStorage.getItem(SELECTED_STORES_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed)) return parsed.filter((id) => typeof id === 'string');
+  } catch {
+    // Ignore storage issues.
+  }
+  return [];
 }
 
 function downloadBlob(blob, fileName) {
@@ -93,9 +127,11 @@ function useTicker(active) {
 }
 
 export default function WatermarkAuto() {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const navigate = useNavigate();
   const aiAccess = useAiNamingAccess();
+  const isAdmin = profile?.role === 'admin' && profile?.status !== 'suspended';
+
   const [engine, setEngine] = useState(null);
   const [logoUrl, setLogoUrl] = useState(null);
   const [logoName, setLogoName] = useState(null);
@@ -119,8 +155,90 @@ export default function WatermarkAuto() {
   const userId = user?.id ?? null;
   const namingStatus = folderNamingStatus?.userId === userId ? folderNamingStatus : null;
   const folderNamingBusy = Boolean(namingStatus?.busy);
+
+  // Team stores state
+  const [stores, setStores] = useState([]);
+  const [storesLoading, setStoresLoading] = useState(true);
+  const [storesError, setStoresError] = useState(null);
+  const [storesSchemaMissing, setStoresSchemaMissing] = useState(false);
+  const [manualOverride, setManualOverride] = useState(false);
+  const [selectedStoreIds, setSelectedStoreIds] = useState(loadSavedStoreSelection);
+  const [previewStoreId, setPreviewStoreId] = useState(null);
+  const [onlyMissingImages, setOnlyMissingImages] = useState(true);
+  const [customRoots, setCustomRoots] = useState(() => new Map());
+  const storeLogoUrlsRef = useRef(new Map());
+
   // Fixed when a run starts, so its events stay with that account.
   const runContextRef = useRef(null);
+
+  const activeStores = useMemo(() => stores.filter((store) => store.isActive !== false), [stores]);
+  const useStoreMode = activeStores.length > 0 && !manualOverride;
+
+  // Clean up cached store logo object URLs on unmount.
+  useEffect(() => () => {
+    for (const entry of storeLogoUrlsRef.current.values()) {
+      if (entry?.revoke && entry.url) URL.revokeObjectURL(entry.url);
+    }
+    storeLogoUrlsRef.current.clear();
+  }, []);
+
+  const fetchStores = useCallback(async () => {
+    setStoresLoading(true);
+    setStoresError(null);
+    const result = await listWatermarkStores();
+    setStores(result.data);
+    setStoresError(result.error);
+    setStoresSchemaMissing(Boolean(result.schemaMissing));
+    setStoresLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void fetchStores();
+  }, [fetchStores]);
+
+  // Restore any per-store custom output root handles saved in IndexedDB.
+  useEffect(() => {
+    if (!activeStores.length) return undefined;
+    let active = true;
+    Promise.all(activeStores.map(async (store) => [store.id, await loadStoreResultRoot(store.id).catch(() => null)]))
+      .then((entries) => {
+        if (!active) return;
+        const map = new Map();
+        for (const [id, handle] of entries) {
+          if (handle) map.set(id, handle);
+        }
+        if (map.size) setCustomRoots(map);
+      });
+    return () => { active = false; };
+  }, [activeStores]);
+
+  // Keep selectedStoreIds and previewStoreId valid when stores load/change.
+  useEffect(() => {
+    if (!activeStores.length) return;
+    const validIds = new Set(activeStores.map((store) => store.id));
+    setSelectedStoreIds((current) => {
+      const kept = current.filter((id) => validIds.has(id));
+      return kept.length ? kept : [activeStores[0].id];
+    });
+    setPreviewStoreId((current) => (current && validIds.has(current) ? current : activeStores[0].id));
+  }, [activeStores]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SELECTED_STORES_KEY, JSON.stringify(selectedStoreIds));
+    } catch {
+      // Ignore storage failures.
+    }
+  }, [selectedStoreIds]);
+
+  const selectedStores = useMemo(
+    () => activeStores.filter((store) => selectedStoreIds.includes(store.id)),
+    [activeStores, selectedStoreIds],
+  );
+  const previewStore = useMemo(
+    () => activeStores.find((store) => store.id === previewStoreId) ?? selectedStores[0] ?? activeStores[0] ?? null,
+    [activeStores, previewStoreId, selectedStores],
+  );
 
   // Statistics per finished segment (start / resume / retry), same semantics as /watermark:
   // "created" = rendered for the first time, "download" = written to Result with close() done.
@@ -190,23 +308,76 @@ export default function WatermarkAuto() {
     onSegmentEnd: handleSegmentEnd,
     onAccessRejected: aiAccess.reportRejection,
   });
-  const { products, run, notices, picking, granting, renaming, support, resultRootName, resultPermission } = snapshot;
+  const {
+    products,
+    run,
+    notices,
+    picking,
+    granting,
+    renaming,
+    support,
+    resultRootName,
+    resultPermission,
+    customRootNames,
+    legacyResultCount,
+    savedItems,
+  } = snapshot;
   const locked = run?.state === 'running' || run?.state === 'stopping';
   const now = useTicker(Boolean(run?.pause?.until));
+
+  // Sync active stores & custom roots into runner so matrix + Result detection stay live.
+  useEffect(() => {
+    runner.setStores(useStoreMode ? activeStores : [], customRoots);
+  }, [runner, useStoreMode, activeStores, customRoots]);
+
+  useEffect(() => {
+    if (useStoreMode) runner.setTargetStoreIds(selectedStoreIds);
+  }, [runner, useStoreMode, selectedStoreIds]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, []);
-  
+
   useEffect(() => {
     const nextEngine = createWatermarkEngine();
     setEngine(nextEngine);
     return () => nextEngine.dispose();
   }, []);
 
+  const resolveCachedStoreLogo = useCallback(async (store) => {
+    if (!store?.logoUrl && !store?.logoPath) return null;
+    const key = `${store.id}:${store.logoPath || store.logoUrl}`;
+    const existing = storeLogoUrlsRef.current.get(key);
+    if (existing?.url) return existing.url;
+    const resolved = await resolveStoreLogoObjectUrl(store);
+    if (resolved?.url) {
+      storeLogoUrlsRef.current.set(key, resolved);
+      return resolved.url;
+    }
+    return null;
+  }, []);
+
+  // Load logo into engine for live preview (either active preview store or manual logo).
   useEffect(() => {
-    if (!engine) return undefined;
+    if (!engine || locked) return undefined;
     let active = true;
+    if (useStoreMode) {
+      if (!previewStore || (!previewStore.logoUrl && !previewStore.logoPath)) {
+        engine.setLogo(null).catch(() => {});
+        setLogoState((state) => ({ version: state.version + 1, ready: false }));
+        return undefined;
+      }
+      resolveCachedStoreLogo(previewStore)
+        .then((resolvedUrl) => engine.setLogo(resolvedUrl).then(() => resolvedUrl))
+        .then((resolvedUrl) => {
+          if (active) setLogoState((state) => ({ version: state.version + 1, ready: Boolean(resolvedUrl) }));
+        })
+        .catch(() => {
+          if (active) setLogoState((state) => ({ version: state.version + 1, ready: false }));
+        });
+      return () => { active = false; };
+    }
+
     engine.setLogo(logoUrl)
       .then(() => { if (active) setLogoState((state) => ({ version: state.version + 1, ready: Boolean(logoUrl) })); })
       .catch(() => {
@@ -215,7 +386,7 @@ export default function WatermarkAuto() {
         toast.error('Không thể đọc logo. Hãy chọn một file ảnh hợp lệ.');
       });
     return () => { active = false; };
-  }, [engine, logoUrl]);
+  }, [engine, locked, useStoreMode, previewStore, logoUrl, resolveCachedStoreLogo]);
 
   const handleLogoChange = useCallback((url, name) => {
     setLogoUrl(url);
@@ -284,13 +455,27 @@ export default function WatermarkAuto() {
 
   const accessCopy = aiAccess.status === 'allowed' ? null : describeAiNamingAccess(aiAccess.status, aiAccess.error);
 
+  const storesMissingLogo = useStoreMode ? selectedStores.filter((store) => !store.logoUrl && !store.logoPath) : [];
+  const storesMissingRoot = useStoreMode
+    ? selectedStores.filter((store) => !customRoots.get(store.id) && !resultRootName)
+    : [];
+
   const blockers = [];
   if (!support.supported) blockers.push('Trình duyệt chưa hỗ trợ lưu trực tiếp vào thư mục.');
+  if (useStoreMode && !selectedStores.length) blockers.push('Chọn ít nhất một cửa hàng để xử lý.');
+  if (storesMissingLogo.length) blockers.push(`Cửa hàng chưa có logo: ${storesMissingLogo.map((s) => s.name).join(', ')}.`);
   if (!selectedImageCount) blockers.push('Chọn ít nhất một sản phẩm có ảnh hợp lệ.');
-  if (!resultRootName) blockers.push('Chọn nơi lưu Result để gom ảnh theo sản phẩm.');
-  else if (resultPermission && resultPermission !== 'granted') blockers.push('Cần cấp quyền ghi vào nơi lưu Result.');
+  if (useStoreMode) {
+    if (storesMissingRoot.length) blockers.push('Chọn nơi lưu Result chung (hoặc thư mục riêng cho từng cửa hàng đang chọn).');
+    else if (resultRootName && resultPermission && resultPermission !== 'granted' && selectedStores.some((s) => !customRoots.get(s.id))) {
+      blockers.push('Cần cấp quyền ghi vào nơi lưu Result.');
+    }
+  } else {
+    if (!resultRootName) blockers.push('Chọn nơi lưu Result để gom ảnh theo sản phẩm.');
+    else if (resultPermission && resultPermission !== 'granted') blockers.push('Cần cấp quyền ghi vào nơi lưu Result.');
+    if (!logoState.ready) blockers.push('Chọn logo (bắt buộc với watermark tự động).');
+  }
   if (missingPermission.length) blockers.push(`Cần cấp quyền ghi cho: ${missingPermission.map((product) => product.name).join(', ')}.`);
-  if (!logoState.ready) blockers.push('Chọn logo (bắt buộc với watermark tự động).');
   if (aiAccess.status === 'loading') blockers.push('Đang kiểm tra quyền Đặt tên AI…');
   else if (aiAccess.status !== 'allowed') blockers.push(accessCopy?.message || 'Tài khoản chưa được dùng Đặt tên AI.');
   else if (!selectedModel) blockers.push('Chưa có model AI được cấp quyền.');
@@ -298,6 +483,73 @@ export default function WatermarkAuto() {
   if (!engine || !optionsHydrated) blockers.push('Đang chuẩn bị bộ xử lý ảnh…');
   if (folderNamingBusy && !folderNamingOpen) blockers.push('Đang xử lý bản nháp tên folder. Mở hộp thoại để xem tiến độ hoặc tạm dừng.');
   const canStart = blockers.length === 0 && !locked && !picking && !granting && !renaming && !starting && !folderExcelBusy && !folderNamingOpen;
+
+  const handleSaveStore = async (normalized, meta) => {
+    const result = await saveWatermarkStore(normalized, meta);
+    if (result.error) return result;
+    toast.success(meta.editingId ? `Đã cập nhật cửa hàng “${result.data.name}”.` : `Đã thêm cửa hàng “${result.data.name}”.`);
+    setStores((current) => {
+      const exists = current.some((item) => item.id === result.data.id);
+      if (exists) return current.map((item) => (item.id === result.data.id ? result.data : item));
+      return [...current, result.data];
+    });
+    if (!meta.editingId) {
+      setSelectedStoreIds((current) => (current.includes(result.data.id) ? current : [...current, result.data.id]));
+      setPreviewStoreId(result.data.id);
+    }
+    return result;
+  };
+
+  const handleDeleteStore = async (store) => {
+    const result = await deleteWatermarkStore(store);
+    if (result.error) {
+      toast.error(result.error);
+      return;
+    }
+    toast.success(`Đã xóa cửa hàng “${store.name}”.`);
+    setStores((current) => current.filter((item) => item.id !== store.id));
+    setSelectedStoreIds((current) => current.filter((id) => id !== store.id));
+    setCustomRoots((current) => {
+      const next = new Map(current);
+      next.delete(store.id);
+      return next;
+    });
+    void clearStoreResultRoot(store.id).catch(() => {});
+  };
+
+  const handleChooseCustomRoot = async (storeId) => {
+    try {
+      const handle = await pickDirectory();
+      if (!handle) return;
+      if (isResultFolderName(handle.name)) {
+        toast.error('Hãy chọn thư mục chứa Result; công cụ sẽ tự tạo Result bên trong thư mục đó.');
+        return;
+      }
+      const perm = await getWritePermission(handle, { request: true });
+      if (perm !== 'granted') {
+        toast.warning('Chưa được cấp quyền ghi vào thư mục vừa chọn.');
+        return;
+      }
+      setCustomRoots((current) => {
+        const next = new Map(current);
+        next.set(storeId, handle);
+        return next;
+      });
+      void saveStoreResultRoot(storeId, handle).catch(() => {});
+      toast.success(`Đã đặt thư mục lưu riêng: ${handle.name}`);
+    } catch (error) {
+      toast.error(error?.message || 'Không chọn được thư mục.');
+    }
+  };
+
+  const handleClearCustomRoot = (storeId) => {
+    setCustomRoots((current) => {
+      const next = new Map(current);
+      next.delete(storeId);
+      return next;
+    });
+    void clearStoreResultRoot(storeId).catch(() => {});
+  };
 
   const handleExportFolderNames = async () => {
     setFolderExcelBusy(true);
@@ -332,6 +584,23 @@ export default function WatermarkAuto() {
     }
   };
 
+  const buildStoreTargets = useCallback(async (storesToRun) => {
+    const targets = [];
+    for (const store of storesToRun) {
+      const resolvedLogoUrl = await resolveCachedStoreLogo(store);
+      targets.push({
+        store,
+        logoUrl: resolvedLogoUrl,
+        renderOptions: store.watermarkOptions,
+        outputSize: store.outputSize || '800x600',
+        model: selectedModel,
+        prompt: (store.customPrompt && store.customPrompt.trim()) ? store.customPrompt : prompt,
+        resultRoot: customRoots.get(store.id) || null,
+      });
+    }
+    return targets;
+  }, [resolveCachedStoreLogo, selectedModel, prompt, customRoots]);
+
   const handleStart = async () => {
     if (!canStart) return;
     setStartError(null);
@@ -344,21 +613,32 @@ export default function WatermarkAuto() {
       accentColor: options.accentColor,
     };
     try {
-      const result = await runner.start({
-        renderOptions: {
-          size: options.size,
-          opacity: options.opacity,
-          margin: options.margin,
-          tiled: options.tiled,
-          logoPosition: options.logoPosition,
-        },
-        outputSize,
-        model: selectedModel,
-        prompt,
-      });
+      let result;
+      if (useStoreMode) {
+        const storeTargets = await buildStoreTargets(selectedStores);
+        result = await runner.start({
+          storeTargets,
+          onlyMissingImages,
+        });
+      } else {
+        result = await runner.start({
+          renderOptions: {
+            size: options.size,
+            opacity: options.opacity,
+            margin: options.margin,
+            tiled: options.tiled,
+            logoPosition: options.logoPosition,
+          },
+          outputSize,
+          model: selectedModel,
+          prompt,
+        });
+      }
       if (!result.ok) {
         if (result.reason === 'permission') setStartError(`Chưa có quyền ghi cho: ${result.products.join(', ')}. Bấm “Cấp quyền” ở từng thư mục.`);
         else if (result.reason === 'product_name') setStartError(`Tên thư mục cần sửa trên máy rồi chọn lại: ${result.products.join(', ')}.`);
+        else if (result.reason === 'store_logo' && result.storeName) setStartError(`Cửa hàng “${result.storeName}” chưa có logo hợp lệ.`);
+        else if (result.reason === 'result_permission' && result.storeName) setStartError(`Cần cấp quyền ghi vào thư mục Result của cửa hàng “${result.storeName}”.`);
         else setStartError(START_ERRORS[result.reason] || 'Chưa bắt đầu được. Vui lòng thử lại.');
       }
     } finally {
@@ -366,12 +646,118 @@ export default function WatermarkAuto() {
     }
   };
 
+  const canRerunItem = useCallback((item) => {
+    if (!item?.productId || !item?.sourceFingerprint) return false;
+    const product = products.find((p) => p.id === item.productId);
+    const store = activeStores.find((s) => s.id === item.storeId);
+    return Boolean(product && store && (store.logoUrl || store.logoPath));
+  }, [products, activeStores]);
+
+  const handleRerunImage = async (item) => {
+    const product = products.find((p) => p.id === item.productId);
+    const store = activeStores.find((s) => s.id === item.storeId);
+    if (!product || !store) return;
+    const sourceImage = product.images.find((img) => `${img.sourceName.toLowerCase()}|${img.size}|${img.lastModified}` === item.sourceFingerprint);
+    if (!sourceImage) {
+      toast.warning('Không tìm thấy ảnh nguồn tương ứng trong danh sách hiện tại.');
+      return;
+    }
+    setStarting(true);
+    try {
+      const storeTargets = await buildStoreTargets([store]);
+      const result = await runner.start({
+        storeTargets,
+        onlyMissingImages: false,
+        onlyProductIds: [product.id],
+        onlyImageIds: [sourceImage.id],
+      });
+      if (!result.ok) {
+        toast.error(START_ERRORS[result.reason] || 'Chưa chạy lại được ảnh này.');
+      } else {
+        toast.info(`Đang chạy lại ${item.sourceName} cho ${store.name}…`);
+      }
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const handleToggleVerify = async (payload) => {
+    const result = await runner.markProductStoreVerified(payload);
+    if (!result.ok) {
+      toast.error(result.error || 'Không cập nhật được trạng thái duyệt.');
+    } else {
+      toast.success(payload.verified ? `Đã đánh dấu duyệt: ${payload.productName} (${payload.store.name})` : `Đã bỏ duyệt: ${payload.productName}`);
+    }
+  };
+
+  const handleRenameSavedFile = async (item, newBaseName) => {
+    const result = await runner.renameSavedFile({
+      storeId: item.storeId,
+      storeFolderCode: item.storeFolderCode,
+      productFolderName: item.productFolderName,
+      sourceFingerprint: item.sourceFingerprint,
+      oldFileName: item.outputName,
+      newBaseName,
+    });
+    if (result.ok) {
+      toast.success(`Đã đổi tên thành ${result.fileName}`);
+    }
+  };
+
+  const rootNameByStoreId = useMemo(() => {
+    const map = new Map();
+    for (const [id, name] of Object.entries(customRootNames || {})) {
+      map.set(id, name);
+    }
+    return map;
+  }, [customRootNames]);
+
   const reportRows = () => buildReportRows(runProducts);
-  const summaryText = () => (run ? describeRunSummary(run) : '');
+  const summaryText = () => {
+    if (!run) return '';
+    if (run.mode === 'multi_store') {
+      return `Đã lưu ${run.saved}/${run.total} ảnh qua ${run.totalStores} cửa hàng; tái sử dụng AI ${run.reusedAi} ảnh; ${run.errors} lỗi; ${run.review} cần kiểm tra.`;
+    }
+    return describeRunSummary(run);
+  };
+
+  const multiRunReportRows = () => {
+    if (run?.mode !== 'multi_store') return [];
+    return (run.storeProgress ?? []).flatMap((sp) => sp.products.flatMap((product) => product.images.map((image) => ({
+      store: sp.storeName,
+      product: product.name,
+      folder: product.relativePath,
+      source: image.sourceName,
+      output: (image.status === 'saved' || image.status === 'skipped_existing') && image.outputName
+        ? `${product.outputFolderPath}/${image.outputName}`
+        : '',
+      status: image.status,
+      reusedAi: Boolean(image.reusedAi),
+      needsReview: image.status === 'saved' && image.needsReview,
+      error: image.status === 'error' ? image.errorMessage || '' : '',
+    }))));
+  };
+
+  const formatMultiRunReportText = () => {
+    const rows = multiRunReportRows();
+    const lines = [summaryText(), ''];
+    for (const row of rows) {
+      const target = row.output || row.error || row.status;
+      const flags = [
+        row.reusedAi ? 'tái sử dụng AI' : null,
+        row.needsReview ? 'cần kiểm tra' : null,
+      ].filter(Boolean).join(', ');
+      lines.push(`[${row.store}] ${row.folder}/${row.source} → ${target}${flags ? ` (${flags})` : ''}`);
+    }
+    return lines.join('\n');
+  };
 
   const handleCopyReport = async () => {
     try {
-      await navigator.clipboard.writeText(reportToText(reportRows(), summaryText()));
+      const content = run?.mode === 'multi_store'
+        ? formatMultiRunReportText()
+        : reportToText(reportRows(), summaryText());
+      await navigator.clipboard.writeText(content);
       toast.success('Đã sao chép báo cáo.');
     } catch {
       toast.error('Không sao chép được. Hãy dùng “Tải CSV”.');
@@ -379,12 +765,47 @@ export default function WatermarkAuto() {
   };
 
   const handleDownloadJson = () => {
-    const report = { createdAt: new Date().toISOString(), summary: summaryText(), outputSize: run?.config.outputSize, images: reportRows() };
+    const report = run?.mode === 'multi_store'
+      ? { createdAt: new Date().toISOString(), summary: summaryText(), images: multiRunReportRows() }
+      : { createdAt: new Date().toISOString(), summary: summaryText(), outputSize: run?.config.outputSize, images: reportRows() };
     downloadBlob(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }), `watermark-auto-${Date.now()}.json`);
   };
 
   const handleDownloadCsv = () => {
+    if (run?.mode === 'multi_store') {
+      const rows = multiRunReportRows();
+      downloadCsv(
+        ['Cửa hàng', ...REPORT_CSV_HEADER],
+        rows.map((row) => [row.store, row.product, row.folder, row.source, row.output, row.status, row.needsReview ? 'Có' : '', row.error]),
+        `watermark-auto-stores-${Date.now()}.csv`,
+        { neutralizeFormulas: true },
+      );
+      return;
+    }
     downloadCsv(REPORT_CSV_HEADER, reportRowsToCsvRows(reportRows()), `watermark-auto-${Date.now()}.csv`, { neutralizeFormulas: true });
+  };
+
+  const handleCopyMultiReport = async (itemsToExport) => {
+    try {
+      await navigator.clipboard.writeText(multiStoreItemsToText(itemsToExport, rootNameByStoreId, resultRootName));
+      toast.success('Đã sao chép danh sách ảnh đa cửa hàng.');
+    } catch {
+      toast.error('Không sao chép được. Hãy dùng “Tải CSV đa cửa hàng”.');
+    }
+  };
+
+  const handleDownloadMultiCsv = (itemsToExport) => {
+    downloadCsv(
+      MULTI_STORE_CSV_HEADER,
+      multiStoreItemsToCsvRows(itemsToExport, rootNameByStoreId, resultRootName),
+      `watermark-auto-kiem-tra-${Date.now()}.csv`,
+      { neutralizeFormulas: true },
+    );
+  };
+
+  const handleDownloadMultiJson = (itemsToExport) => {
+    const payload = { createdAt: new Date().toISOString(), total: itemsToExport.length, items: itemsToExport };
+    downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `watermark-auto-kiem-tra-${Date.now()}.json`);
   };
 
   const handleRequestLogin = () => navigate('/auth', { state: { from: '/tools/watermark/auto' } });
@@ -398,6 +819,13 @@ export default function WatermarkAuto() {
     ) : null
   );
 
+  const previewWatermarkOptions = useStoreMode && previewStore
+    ? { ...options, ...previewStore.watermarkOptions }
+    : options;
+  const previewOutputSize = useStoreMode && previewStore
+    ? (previewStore.outputSize || '800x600')
+    : outputSize;
+
   return (
     <>
       <Helmet>
@@ -410,7 +838,11 @@ export default function WatermarkAuto() {
           </nav>
           <header className="wm-workspace-heading">
             <h1>Watermark tự động</h1>
-            <p>Chọn thư mục sản phẩm. Công cụ tự chèn logo, đặt tên AI và lưu vào Result/Tên sản phẩm.</p>
+            <p>
+              {useStoreMode
+                ? 'Chọn cửa hàng & thư mục sản phẩm. Công cụ tự chèn đúng logo từng cửa hàng, đặt tên AI chống trùng lặp và lưu vào Result/<Cửa hàng>/<Tên sản phẩm>.'
+                : 'Chọn thư mục sản phẩm. Công cụ tự chèn logo, đặt tên AI và lưu vào Result/Tên sản phẩm.'}
+            </p>
           </header>
 
           {!support.supported && (
@@ -423,8 +855,45 @@ export default function WatermarkAuto() {
           )}
 
           <div className="wma-steps">
+            {(isAdmin || activeStores.length > 0 || storesSchemaMissing || storesError) && (
+              <StoreManagerPanel
+                stores={activeStores}
+                loading={storesLoading}
+                error={storesError}
+                schemaMissing={storesSchemaMissing}
+                isAdmin={isAdmin}
+                locked={locked || starting || renaming || folderExcelBusy}
+                supported={support.supported}
+                useStoreMode={useStoreMode}
+                selectedStoreIds={selectedStoreIds}
+                previewStoreId={previewStore?.id ?? null}
+                customRootNames={customRootNames}
+                resultRootName={resultRootName}
+                onToggleStoreMode={(enabled) => setManualOverride(!enabled)}
+                onToggleStoreTarget={(storeId, checked) => {
+                  setSelectedStoreIds((current) => (
+                    checked
+                      ? (current.includes(storeId) ? current : [...current, storeId])
+                      : current.filter((id) => id !== storeId)
+                  ));
+                }}
+                onSelectAllStores={(all) => setSelectedStoreIds(all ? activeStores.map((s) => s.id) : [])}
+                onPreviewStore={(storeId) => setPreviewStoreId(storeId)}
+                onChooseCustomRoot={handleChooseCustomRoot}
+                onClearCustomRoot={handleClearCustomRoot}
+                onSaveStore={handleSaveStore}
+                onDeleteStore={handleDeleteStore}
+                onRefreshStores={fetchStores}
+              />
+            )}
+
             <ProductFolderPicker
               products={products}
+              stores={useStoreMode ? activeStores : []}
+              selectedStoreIds={useStoreMode ? selectedStoreIds : []}
+              onlyMissingImages={onlyMissingImages}
+              onOnlyMissingImagesChange={setOnlyMissingImages}
+              legacyResultCount={legacyResultCount}
               notices={notices}
               picking={picking}
               granting={granting}
@@ -450,7 +919,7 @@ export default function WatermarkAuto() {
               onRemove={(id) => runner.removeProduct(id)}
               onToggle={(id, selected) => runner.setSelected(id, selected)}
               onToggleAll={(selected) => runner.setAllSelected(selected)}
-              onSelectUnprocessed={() => runner.selectUnprocessed()}
+              onSelectUnprocessed={() => (useStoreMode ? runner.selectMissingForStores(selectedStoreIds) : runner.selectUnprocessed())}
               onRequestPermission={(id) => runner.requestPermission(id)}
               onRequestAllPermissions={() => runner.requestAllPermissions()}
               onRescan={(id) => runner.rescanProduct(id)}
@@ -461,27 +930,35 @@ export default function WatermarkAuto() {
               <header className="wma-step-head">
                 <span className="wma-step-num" aria-hidden="true">2</span>
                 <div>
-                  <h2 id="wma-step-config">Cấu hình chung</h2>
-                  <p>Áp dụng cho mọi sản phẩm của lượt chạy.{locked ? ' Đang chạy: cấu hình đã được khóa.' : ''}</p>
+                  <h2 id="wma-step-config">{useStoreMode ? 'Cấu hình AI & Nơi lưu Result' : 'Cấu hình chung'}</h2>
+                  <p>
+                    {useStoreMode
+                      ? `Logo, vị trí watermark và kích thước ảnh tự áp dụng theo từng hồ sơ cửa hàng đã chọn.${locked ? ' Đang chạy: cấu hình đã được khóa.' : ''}`
+                      : `Áp dụng cho mọi sản phẩm của lượt chạy.${locked ? ' Đang chạy: cấu hình đã được khóa.' : ''}`}
+                  </p>
                 </div>
               </header>
 
-              <div className="wma-config" inert={locked || renaming || folderExcelBusy || undefined}>
-                <div className="wma-config-col">
-                  <LogoUploader logoUrl={logoUrl} logoName={logoName} onLogoChange={handleLogoChange} onImagePreview={setZoomLogo} />
-                  <div inert={!optionsHydrated || undefined}>
-                    <WatermarkControls options={options} onChange={setOptions} showFileName={false} />
+              <div className={`wma-config${useStoreMode ? ' is-store-mode' : ''}`} inert={locked || renaming || folderExcelBusy || undefined}>
+                {!useStoreMode && (
+                  <div className="wma-config-col">
+                    <LogoUploader logoUrl={logoUrl} logoName={logoName} onLogoChange={handleLogoChange} onImagePreview={setZoomLogo} />
+                    <div inert={!optionsHydrated || undefined}>
+                      <WatermarkControls options={options} onChange={setOptions} showFileName={false} />
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <div className="wma-config-col">
-                  <label className="wma-field">
-                    <span className="wm-section-label">Kích thước ảnh xuất</span>
-                    <select className="wm-input" value={outputSize} onChange={(event) => setOutputSize(event.target.value)}>
-                      {OUTPUT_SIZES.map((size) => <option key={size.id} value={size.id}>{size.label}</option>)}
-                    </select>
-                    <small className="wm-muted-text">Ảnh xuất dạng JPG. 800 × 600 giữ tỷ lệ và thêm nền trắng khi cần.</small>
-                  </label>
+                  {!useStoreMode && (
+                    <label className="wma-field">
+                      <span className="wm-section-label">Kích thước ảnh xuất</span>
+                      <select className="wm-input" value={outputSize} onChange={(event) => setOutputSize(event.target.value)}>
+                        {OUTPUT_SIZES.map((size) => <option key={size.id} value={size.id}>{size.label}</option>)}
+                      </select>
+                      <small className="wm-muted-text">Ảnh xuất dạng JPG. 800 × 600 giữ tỷ lệ và thêm nền trắng khi cần.</small>
+                    </label>
+                  )}
 
                   <label className="wma-field">
                     <span className="wm-section-label">Model AI</span>
@@ -509,7 +986,7 @@ export default function WatermarkAuto() {
                   )}
 
                   <details className="wma-advanced">
-                    <summary>Nâng cao: prompt đặt tên</summary>
+                    <summary>Nâng cao: prompt đặt tên{useStoreMode ? ' mặc định' : ''}</summary>
                     <label className="wma-field">
                       <span className="wma-field-row">
                         <span className="wm-section-label">Nội dung prompt</span>
@@ -542,7 +1019,12 @@ export default function WatermarkAuto() {
                     <span aria-hidden="true">ⓘ</span> Ảnh được xử lý trên máy. Bản ảnh nhỏ được gửi tới dịch vụ AI để đặt tên.
                   </p>
                   <p className="wma-hint">
-                    Nơi lưu: <code>{resultRootName ? `${resultRootName}/Result/<Tên sản phẩm>` : '<nơi lưu>/Result/<Tên sản phẩm>'}</code>.
+                    Nơi lưu mặc định:{' '}
+                    <code>
+                      {useStoreMode
+                        ? `${resultRootName || '<nơi lưu>'}/Result/<Cửa hàng>/<Tên sản phẩm>`
+                        : (resultRootName ? `${resultRootName}/Result/<Tên sản phẩm>` : '<nơi lưu>/Result/<Tên sản phẩm>')}
+                    </code>.
                     {' '}Ảnh gốc được giữ nguyên. Không chỉnh Result bằng ứng dụng khác trong lúc chạy.
                   </p>
                   <div className="wma-picker-actions">
@@ -561,21 +1043,31 @@ export default function WatermarkAuto() {
 
               {previewProduct && (
                 <div className="wma-preview">
-                  {previewCandidates.length > 1 && (
-                    <label className="wma-field wma-preview-product">
-                      <span className="wm-section-label">Xem trước sản phẩm</span>
-                      <select className="wm-input" value={previewProduct.id} onChange={(event) => setPreviewProductId(event.target.value)}>
-                        {previewCandidates.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
-                      </select>
-                    </label>
-                  )}
+                  <div className="wma-preview-controls">
+                    {previewCandidates.length > 1 && (
+                      <label className="wma-field wma-preview-product">
+                        <span className="wm-section-label">Xem trước sản phẩm</span>
+                        <select className="wm-input" value={previewProduct.id} onChange={(event) => setPreviewProductId(event.target.value)}>
+                          {previewCandidates.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    {useStoreMode && previewStore && (
+                      <label className="wma-field wma-preview-product">
+                        <span className="wm-section-label">Xem trước theo cửa hàng</span>
+                        <select className="wm-input" value={previewStore.id} onChange={(event) => setPreviewStoreId(event.target.value)}>
+                          {activeStores.map((store) => <option key={store.id} value={store.id}>{store.name}</option>)}
+                        </select>
+                      </label>
+                    )}
+                  </div>
                   <WatermarkLivePreview
                     images={previewImages}
                     engine={engine}
-                    options={options}
+                    options={previewWatermarkOptions}
                     logoVersion={logoState.version}
                     paused={locked}
-                    outputSize={outputSize}
+                    outputSize={previewOutputSize}
                   />
                 </div>
               )}
@@ -598,6 +1090,24 @@ export default function WatermarkAuto() {
               onDownloadCsv={handleDownloadCsv}
             />
             {startError && <p className="wma-row-error wma-start-error" role="alert">{startError}</p>}
+
+            {useStoreMode && (
+              <SavedProductsInspector
+                items={savedItems}
+                stores={activeStores}
+                locked={locked || starting || renaming}
+                hasCurrentRunItems={savedItems.some((item) => item.isCurrentRun)}
+                readSavedImageFile={(item) => runner.readSavedImageFile(item)}
+                onZoom={setZoomLogo}
+                onToggleVerify={handleToggleVerify}
+                onRenameFile={handleRenameSavedFile}
+                onRerunImage={handleRerunImage}
+                canRerunItem={canRerunItem}
+                onCopyMultiReport={handleCopyMultiReport}
+                onDownloadMultiCsv={handleDownloadMultiCsv}
+                onDownloadMultiJson={handleDownloadMultiJson}
+              />
+            )}
           </div>
         </div>
         <FolderNamingDialog

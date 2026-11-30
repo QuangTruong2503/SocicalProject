@@ -34,6 +34,27 @@ Giao diện gửi tối đa 2 folder mỗi lô và chạy tối đa 2 lô song s
 
 Tính năng dùng Edge Function `suggest-image-names` với quyền model và hạn mức AI hiện có, tính mỗi folder là một mục trong hạn mức. Để đưa lên môi trường đang chạy, cập nhật frontend và triển khai lại Edge Function. Chức năng tra cứu web của OpenAI có phí công cụ riêng, ngoài chi phí token trong sổ usage hiện tại.
 
+## Quản lý thông minh theo cửa hàng (Team Store Profiles)
+
+Trang `/tools/watermark/auto` hỗ trợ **Hồ sơ cửa hàng dùng chung cho nhóm** lưu trên Supabase (`public.watermark_stores`, logo lưu tại bucket `watermark-store-logos` và cache cục bộ bằng IndexedDB):
+
+- **Phân quyền kiểu Team:** Chỉ **Admin** đang hoạt động được thêm, chỉnh sửa, xóa cửa hàng và tải lên logo (kiểm tra bằng RLS trên bảng và Storage bucket). Tài khoản **Pro/Enterprise** và Admin thấy danh sách cửa hàng đang hoạt động để chọn chạy. Khi chưa có cửa hàng nào (hoặc khi bật nút **Dùng chế độ thủ công**), trang chạy theo chế độ 1 logo thủ công như trước.
+- **Tổ chức thư mục chống trùng:** Ảnh kết quả mặc định lưu tại `<nơi lưu>/Result/<Mã thư mục cửa hàng>/<Tên sản phẩm>/*.jpg` (tên thư mục sản phẩm giống nhau giữa các cửa hàng A, C, D; chỉ khác mã cửa hàng và tên file ảnh bên trong). Từng cửa hàng cũng có thể chọn **Thư mục riêng** trên máy (lưu handle trong IndexedDB). Thư mục `Result/<Tên sản phẩm>` kiểu cũ được giữ nguyên, không bị ghi đè.
+- **Tái sử dụng AI & Chống trùng tên file:**
+  - Sổ chỉ mục `Result/.zeplao-index.json` lưu vân tay ảnh nguồn (`tên + dung lượng + thời gian sửa`), mô tả AI đã tạo và lịch sử xuất theo từng cửa hàng.
+  - Chế độ **Tái sử dụng AI + tiền tố/hậu tố riêng** (mặc định): khi chạy cửa hàng C sau cửa hàng A (kể cả trong cùng 1 lượt chạy nhiều cửa hàng hay sang ngày hôm sau), công cụ tái sử dụng mô tả AI đã có (**0 lượt gọi AI phát sinh**) và tự ghép tiền tố/hậu tố riêng của cửa hàng C (`chc-...` hoặc `...-cha`) để không trùng tên file. Cảnh báo tự động nếu 2 cửa hàng đang chọn có cùng tiền tố/hậu tố.
+  - Chế độ **Gọi AI đặt tên mới riêng (SEO độc lập)**: dùng prompt riêng của cửa hàng (nếu có) và tự đính kèm danh sách tên đã dùng ở các cửa hàng khác để AI chọn cách diễn đạt/từ khóa khác.
+- **Ma trận tiến độ & Chạy nối tiếp nhiều cửa hàng:**
+  - Mỗi sản phẩm hiển thị chip trạng thái riêng theo từng cửa hàng (`Mới`, `Thiếu X/Y`, `✓ Mới lưu`, `✓ Đã duyệt`).
+  - Có thể tick chọn **nhiều cửa hàng cùng lúc** (VD: Cửa hàng C và D), bấm **Chỉ chọn phần còn thiếu** và giữ bật **Bỏ qua ảnh đã có sẵn trong cửa hàng** để chỉ xuất ảnh mới/thiếu mà không lặp lại.
+- **Kiểm tra sản phẩm mới lưu (Bước 4):**
+  - Đọc trực tiếp ảnh đã đóng logo từ ổ đĩa (lazy-load), lọc theo **Vừa lưu lượt này / Chưa duyệt / Lưu hôm nay / Cần kiểm tra / Tất cả** và lọc theo từng cửa hàng.
+  - Nhóm theo sản phẩm với tab chuyển nhanh giữa các cửa hàng (`A | C | D`) để đối chiếu logo và tên file, hỗ trợ **Đổi tên file trực tiếp** (cập nhật cả file trên máy và `.zeplao-index.json`), **Chạy lại** từng ảnh, **Đánh dấu đã duyệt** và xuất báo cáo đa cửa hàng (Copy / CSV / JSON).
+
+### Áp dụng database
+
+Chạy toàn bộ [`supabase/migrations/20261130160000_watermark_stores.sql`](../supabase/migrations/20261130160000_watermark_stores.sql) trong Supabase SQL Editor trước khi dùng quản lý cửa hàng trên môi trường chạy thật. Migration có transaction và chạy lại được. Nếu chưa chạy migration, trang hiển thị thông báo rõ và vẫn chạy bình thường ở chế độ thủ công.
+
 ## Quy tắc
 
 - Chỉ đọc ảnh JPG/PNG/WebP nằm trực tiếp trong thư mục sản phẩm; kiểm tra chữ ký file khi quét và giải mã khi xử lý. Thư mục con, ảnh ở gốc thư mục cha và mọi thư mục `Named`/`Result` (không phân biệt hoa/thường) bị bỏ qua để tránh xử lý lại kết quả.

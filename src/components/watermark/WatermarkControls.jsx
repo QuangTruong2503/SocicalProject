@@ -150,7 +150,7 @@ function PositionModal({ position, margin, onPositionChange, onMarginChange, onC
 }
 
 /** `showFileName={false}` hides the export-name field (/watermark/auto names files from folders + AI). */
-export default function WatermarkControls({ options, onChange, showFileName = true }) {
+export default function WatermarkControls({ options, onChange, showFileName = true, inlinePosition = false }) {
   const { size, opacity, margin, tiled, logoPosition, productName } = options;
   const [isPositionOpen, setIsPositionOpen] = useState(false);
   const update = (key, value) => onChange((current) => ({ ...current, [key]: value }));
@@ -215,7 +215,36 @@ export default function WatermarkControls({ options, onChange, showFileName = tr
         </small>
       </div>
 
-      {!tiled && (
+      {!tiled && inlinePosition && (
+        <div className="wm-control-group wma-inline-position">
+          <div className="wm-control-row">
+            <div className="wm-section-label wm-section-label--compact">
+              <span className="wm-inline-icon" aria-hidden="true">⌖</span>
+              Vị trí logo
+            </div>
+            <span className="wm-value-badge">{POSITION_LABELS[logoPosition]}</span>
+          </div>
+          <div className="wma-inline-position-body">
+            <PositionGrid value={logoPosition} onChange={(value) => update('logoPosition', value)} />
+            <div className="wma-inline-position-margin">
+              <RangeControl
+                icon="⇲"
+                label="Khoảng cách lề"
+                value={margin}
+                display={`${margin}%`}
+                min={0}
+                max={20}
+                step={0.5}
+                onChange={(value) => update('margin', value)}
+                ends={['Sát mép', 'Xa mép']}
+                hint={logoPosition === 'center' ? 'Không áp dụng khi logo ở chính giữa.' : 'Tính theo cạnh ngắn của ảnh.'}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!tiled && !inlinePosition && (
         <div className="wm-control-group">
           <button
             type="button"
@@ -237,7 +266,7 @@ export default function WatermarkControls({ options, onChange, showFileName = tr
         </div>
       )}
 
-      {isPositionOpen && !tiled && (
+      {isPositionOpen && !tiled && !inlinePosition && (
         <PositionModal
           position={logoPosition}
           margin={margin}

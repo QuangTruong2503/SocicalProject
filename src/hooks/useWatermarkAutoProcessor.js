@@ -13,19 +13,37 @@ import {
   getFolderAccessSupport,
   getWritePermission,
   inspectResultFolder,
+  inspectStoreResultFolders,
   isResultFolderName,
   isSameFolder,
   listParentEntries,
   pickDirectory,
+  readOutputImageFile,
   readSourceFile,
   renameChildDirectory,
+  renameOutputImageFile,
   requestWritePermission,
   scanParentFolder,
   scanProductFolder,
+  writeResultIndex,
 } from '../utils/productFolderAccess.js';
 import { KEEP_ORIGINAL_SIZE, MAX_OUTPUT_DIMENSION } from '../utils/watermarkRender.js';
 import { normalizeProductName, outputBaseName, validateProductName } from '../utils/watermarkAutoNaming.js';
 import { getOutputFolderName, prepareFolderNameChanges, validateFolderRenameConflicts } from '../utils/watermarkAutoFolderNames.js';
+import {
+  buildStoreSeoPrompt,
+  collectSavedInspectorItems,
+  composeStoreFileBaseName,
+  computeProductStoreMatrix,
+  createEmptyResultIndex,
+  getCachedAiSuggestion,
+  getUsedNamesForSource,
+  putCachedAiSuggestion,
+  recordSavedStoreImage,
+  renameIndexedSavedImage,
+  setProductStoreVerified,
+  sourceFingerprint,
+} from '../utils/watermarkAutoStores.js';
 import { supabase } from '../lib/supabase.js';
 
 /**
@@ -84,6 +102,10 @@ const defaultDeps = {
   getWritePermission,
   requestWritePermission,
   inspectResultFolder,
+  inspectStoreResultFolders,
+  writeResultIndex,
+  readOutputImageFile,
+  renameOutputImageFile,
   listParentEntries,
   renameChildDirectory,
   scanProductFolder,
@@ -124,6 +146,18 @@ export function createAutoRunner(overrides = {}) {
   let resultRoot = null;
   let resultPermission = null;
 
+  // Multi-store state (empty when running in legacy single-mode without team stores).
+  let stores = [];
+  let targetStoreIds = [];
+  let customRootsByStoreId = new Map();
+  let storeScanMap = new Map();
+  let legacyResultMap = new Map();
+  let indexData = createEmptyResultIndex();
+  let indexWriteChain = Promise.resolve();
+  let syncSeq = 0;
+  let lastSessionRunId = null;
+  let savedItems = [];
+
   // ── store ──────────────────────────────────────────────────────────
   function emitNow() {
     emitTimer = null;
@@ -161,6 +195,19 @@ export function createAutoRunner(overrides = {}) {
 
   function productStatus(product, productImages) {
     if (!productImages.length) return 'empty';
+    if (run?.mode === 'multi_store') {
+      const storeJobs = run.storeRuns.flatMap((sr) => sr.itemsByProduct.get(product.id) ?? []);
+      if (storeJobs.some((item) => ACTIVE.has(item.status))) return 'processing';
+      if (product.blocked) return 'blocked';
+      const inRun = run.productIds.includes(product.id);
+      const saved = storeJobs.filter((item) => item.status === 'saved' || item.status === 'skipped_existing').length;
+      const errors = storeJobs.filter((item) => item.status === 'error').length;
+      if (!inRun || (!saved && !errors)) return 'waiting';
+      if (saved === storeJobs.length) return 'done';
+      if (!saved && errors === storeJobs.length) return 'error';
+      if (saved + errors === storeJobs.length || run.state !== 'running') return 'partial';
+      return 'processing';
+    }
     if (productImages.some((image) => ACTIVE.has(image.status))) return 'processing';
     if (product.blocked) return 'blocked';
     const saved = productImages.filter((image) => image.status === 'saved').length;
@@ -176,47 +223,166 @@ export function createAutoRunner(overrides = {}) {
   function buildSnapshot() {
     const productList = [...products.values()].map((product) => {
       const productImages = imagesOf(product);
-      const counts = { saved: 0, error: 0, review: 0, pending: 0 };
-      for (const image of productImages) {
-        if (image.status === 'saved') {
-          counts.saved += 1;
-          if (image.needsReview) counts.review += 1;
-        } else if (image.status === 'error') counts.error += 1;
-        else counts.pending += 1;
+      const counts = { saved: 0, error: 0, review: 0, pending: 0, skipped: 0 };
+      if (run?.mode === 'multi_store' && run.productIds.includes(product.id)) {
+        for (const sr of run.storeRuns) {
+          for (const item of sr.itemsByProduct.get(product.id) ?? []) {
+            if (item.status === 'saved') {
+              counts.saved += 1;
+              if (item.needsReview) counts.review += 1;
+            } else if (item.status === 'skipped_existing') {
+              counts.skipped += 1;
+            } else if (item.status === 'error') {
+              counts.error += 1;
+            } else {
+              counts.pending += 1;
+            }
+          }
+        }
+      } else {
+        for (const image of productImages) {
+          if (image.status === 'saved') {
+            counts.saved += 1;
+            if (image.needsReview) counts.review += 1;
+          } else if (image.status === 'error') counts.error += 1;
+          else counts.pending += 1;
+        }
       }
-      const outputFolderPath = run?.writers.get(product.id)?.folderPath ?? (resultRoot ? `${resultRoot.name}/Result/${getOutputFolderName(product)}` : null);
+      const outputFolderPath = run?.mode === 'multi_store'
+        ? (run.storeRuns[run.activeStoreIndex]?.writers.get(product.id)?.folderPath ?? null)
+        : (run?.writers.get(product.id)?.folderPath ?? (resultRoot ? `${resultRoot.name}/Result/${getOutputFolderName(product)}` : null));
       return { ...product, images: productImages, counts, status: productStatus(product, productImages), outputFolderPath };
     });
 
     let runView = null;
     if (run) {
       const runProducts = productList.filter((product) => run.productIds.includes(product.id));
-      const all = runProducts.flatMap((product) => product.images);
-      const activeProducts = runProducts.filter((product) => run.activeProductIds.has(product.id)).map((product) => ({
-        id: product.id,
-        name: product.name,
-        stage: product.images.find((image) => ACTIVE.has(image.status))?.status ?? null,
-      }));
-      runView = {
-        id: run.id,
-        productIds: [...run.productIds],
-        state: run.state,
-        pause: run.pause,
-        config: run.config,
-        startedAt: run.startedAt,
-        activeProducts,
-        total: all.length,
-        saved: all.filter((image) => image.status === 'saved').length,
-        errors: all.filter((image) => image.status === 'error').length,
-        review: all.filter((image) => image.status === 'saved' && image.needsReview).length,
-        pending: all.filter((image) => PENDING.has(image.status)).length,
-        retryableErrors: all.filter((image) => image.status === 'error' && image.errorCode !== 'source_changed').length,
-        productsWithSaved: runProducts.filter((product) => product.counts.saved > 0).length,
-        blockedProducts: runProducts.filter((product) => product.blocked).length,
-      };
+      if (run.mode === 'multi_store') {
+        const allItems = run.storeRuns.flatMap((sr) => [...sr.items.values()]);
+        const activeStoreRun = run.storeRuns[run.activeStoreIndex] ?? null;
+        const activeProducts = activeStoreRun
+          ? runProducts.filter((product) => run.activeProductIds.has(product.id)).map((product) => {
+            const jobItems = activeStoreRun.itemsByProduct.get(product.id) ?? [];
+            return {
+              id: `${activeStoreRun.store.id}:${product.id}`,
+              name: `${activeStoreRun.store.name} · ${product.name}`,
+              stage: jobItems.find((item) => ACTIVE.has(item.status))?.status ?? null,
+            };
+          })
+          : [];
+        const storeProgress = run.storeRuns.map((sr, index) => {
+          const srItems = [...sr.items.values()];
+          const srProducts = runProducts.map((product) => {
+            const itemsForProduct = sr.itemsByProduct.get(product.id) ?? [];
+            return {
+              id: product.id,
+              name: product.name,
+              relativePath: product.relativePath,
+              outputFolderPath: sr.writers.get(product.id)?.folderPath ?? `${sr.resultRoot.name}/Result/${sr.store.folderCode}/${getOutputFolderName(product)}`,
+              images: itemsForProduct,
+              counts: {
+                saved: itemsForProduct.filter((item) => item.status === 'saved').length,
+                skipped: itemsForProduct.filter((item) => item.status === 'skipped_existing').length,
+                error: itemsForProduct.filter((item) => item.status === 'error').length,
+                review: itemsForProduct.filter((item) => item.status === 'saved' && item.needsReview).length,
+              },
+            };
+          });
+          return {
+            storeId: sr.store.id,
+            storeName: sr.store.name,
+            storeColor: sr.store.color,
+            folderCode: sr.store.folderCode,
+            outputSize: sr.outputSize,
+            namingMode: sr.store.namingMode,
+            index,
+            active: run.state === 'running' && run.activeStoreIndex === index,
+            total: srItems.length,
+            saved: srItems.filter((item) => item.status === 'saved').length,
+            skipped: srItems.filter((item) => item.status === 'skipped_existing').length,
+            reusedAi: srItems.filter((item) => item.status === 'saved' && item.reusedAi).length,
+            errors: srItems.filter((item) => item.status === 'error').length,
+            review: srItems.filter((item) => item.status === 'saved' && item.needsReview).length,
+            pending: srItems.filter((item) => PENDING.has(item.status)).length,
+            products: srProducts,
+          };
+        });
+        runView = {
+          id: run.id,
+          runUuid: run.runUuid,
+          mode: 'multi_store',
+          productIds: [...run.productIds],
+          state: run.state,
+          pause: run.pause,
+          config: run.config,
+          startedAt: run.startedAt,
+          activeStoreIndex: run.activeStoreIndex,
+          activeStoreName: activeStoreRun?.store.name ?? null,
+          totalStores: run.storeRuns.length,
+          storeProgress,
+          activeProducts,
+          total: allItems.length,
+          saved: allItems.filter((item) => item.status === 'saved').length,
+          skipped: allItems.filter((item) => item.status === 'skipped_existing').length,
+          reusedAi: allItems.filter((item) => item.status === 'saved' && item.reusedAi).length,
+          errors: allItems.filter((item) => item.status === 'error').length,
+          review: allItems.filter((item) => item.status === 'saved' && item.needsReview).length,
+          pending: allItems.filter((item) => PENDING.has(item.status)).length,
+          retryableErrors: allItems.filter((item) => item.status === 'error' && item.errorCode !== 'source_changed').length,
+          productsWithSaved: new Set(allItems.filter((item) => item.status === 'saved').map((item) => item.productId)).size,
+          blockedProducts: runProducts.filter((product) => product.blocked).length,
+        };
+      } else {
+        const all = runProducts.flatMap((product) => product.images);
+        const activeProducts = runProducts.filter((product) => run.activeProductIds.has(product.id)).map((product) => ({
+          id: product.id,
+          name: product.name,
+          stage: product.images.find((image) => ACTIVE.has(image.status))?.status ?? null,
+        }));
+        runView = {
+          id: run.id,
+          mode: 'single',
+          productIds: [...run.productIds],
+          state: run.state,
+          pause: run.pause,
+          config: run.config,
+          startedAt: run.startedAt,
+          activeProducts,
+          total: all.length,
+          saved: all.filter((image) => image.status === 'saved').length,
+          skipped: 0,
+          reusedAi: 0,
+          errors: all.filter((image) => image.status === 'error').length,
+          review: all.filter((image) => image.status === 'saved' && image.needsReview).length,
+          pending: all.filter((image) => PENDING.has(image.status)).length,
+          retryableErrors: all.filter((image) => image.status === 'error' && image.errorCode !== 'source_changed').length,
+          productsWithSaved: runProducts.filter((product) => product.counts.saved > 0).length,
+          blockedProducts: runProducts.filter((product) => product.blocked).length,
+        };
+      }
     }
 
-    return { version, products: productList, run: runView, notices, picking, granting, renaming, resultRootName: resultRoot?.name ?? null, resultPermission, support: deps.getSupport() };
+    const customRootNames = {};
+    for (const [storeId, handle] of customRootsByStoreId) {
+      if (handle?.name) customRootNames[storeId] = handle.name;
+    }
+
+    return {
+      version,
+      products: productList,
+      run: runView,
+      notices,
+      picking,
+      granting,
+      renaming,
+      resultRootName: resultRoot?.name ?? null,
+      resultPermission,
+      customRootNames,
+      legacyResultCount: legacyResultMap.size,
+      savedItems,
+      lastSessionRunId,
+      support: deps.getSupport(),
+    };
   }
 
   // ── folders ────────────────────────────────────────────────────────
@@ -241,20 +407,87 @@ export function createAutoRunner(overrides = {}) {
     return { resultState: 'partial', resultImageCount };
   }
 
+  function aggregateStoreResultStatus(product, storeStates, scopedStoreIds) {
+    const activeIds = scopedStoreIds.length ? scopedStoreIds : stores.map((store) => store.id);
+    if (!activeIds.length) return { resultState: 'unknown', resultImageCount: 0 };
+    if (!product.imageIds.length) return { resultState: 'empty', resultImageCount: 0 };
+    const relevant = activeIds.map((id) => storeStates[id]).filter(Boolean);
+    if (!relevant.length) return { resultState: 'unknown', resultImageCount: 0 };
+    const totalSaved = relevant.reduce((sum, entry) => sum + entry.savedCount, 0);
+    if (relevant.every((entry) => entry.state === 'processed')) return { resultState: 'processed', resultImageCount: totalSaved };
+    if (relevant.some((entry) => entry.savedCount > 0)) return { resultState: 'partial', resultImageCount: totalSaved };
+    return { resultState: 'new', resultImageCount: 0 };
+  }
+
+  function rebuildSavedItems() {
+    if (!stores.length) {
+      savedItems = [];
+      return;
+    }
+    const productListWithImages = [...products.values()].map((product) => ({ ...product, images: imagesOf(product) }));
+    savedItems = collectSavedInspectorItems({
+      products: productListWithImages,
+      stores,
+      storeScanMap,
+      indexData,
+      sessionRunId: lastSessionRunId,
+    });
+  }
+
   async function syncResultStates({ autoSelectIds = null, autoSelectAll = false } = {}) {
     const counts = { fresh: 0, partial: 0, processed: 0 };
-    if (!resultRoot) {
+    const hasAnyRoot = Boolean(resultRoot) || [...customRootsByStoreId.values()].some(Boolean);
+    if (!hasAnyRoot) {
+      storeScanMap = new Map();
+      legacyResultMap = new Map();
+      savedItems = [];
       for (const product of products.values()) {
         const eligible = product.imageIds.length > 0 && !product.nameError;
         const selected = autoSelectAll || autoSelectIds?.has(product.id) ? eligible : product.selected;
-        products.set(product.id, { ...product, resultState: 'unknown', resultImageCount: 0, selected });
+        products.set(product.id, { ...product, resultState: 'unknown', resultImageCount: 0, storeStates: {}, selected });
       }
       emitNow();
       return counts;
     }
+
     const currentRoot = resultRoot;
+    const currentStores = stores;
+    const currentSync = (syncSeq += 1);
+
+    if (currentStores.length > 0) {
+      await indexWriteChain;
+      if (disposed || isLocked() || syncSeq !== currentSync || resultRoot !== currentRoot || stores !== currentStores) return counts;
+      const inspected = await deps.inspectStoreResultFolders(currentRoot, currentStores, customRootsByStoreId);
+      if (disposed || isLocked() || syncSeq !== currentSync || resultRoot !== currentRoot || stores !== currentStores) return counts;
+      storeScanMap = inspected.storeScanMap;
+      legacyResultMap = inspected.legacyResultMap;
+      indexData = inspected.indexData;
+
+      for (const product of products.values()) {
+        const productWithImages = { ...product, images: imagesOf(product) };
+        const storeStates = computeProductStoreMatrix(productWithImages, currentStores, storeScanMap, indexData);
+        const { resultState, resultImageCount } = aggregateStoreResultStatus(product, storeStates, targetStoreIds);
+        const isTarget = autoSelectAll || !autoSelectIds || autoSelectIds.has(product.id);
+        if (isTarget) {
+          if (resultState === 'processed') counts.processed += 1;
+          else if (resultState === 'partial') counts.partial += 1;
+          else if (resultState === 'new') counts.fresh += 1;
+        }
+        const eligible = product.imageIds.length > 0 && !product.nameError;
+        const shouldAutoSelect = autoSelectAll || autoSelectIds?.has(product.id);
+        const selected = shouldAutoSelect ? (eligible && resultState !== 'processed') : product.selected;
+        products.set(product.id, { ...product, resultState, resultImageCount, storeStates, selected });
+      }
+      rebuildSavedItems();
+      emitNow();
+      return counts;
+    }
+
     const resultMap = await deps.inspectResultFolder(currentRoot);
     if (disposed || resultRoot !== currentRoot) return counts;
+    storeScanMap = new Map();
+    legacyResultMap = new Map();
+    savedItems = [];
     for (const product of products.values()) {
       const { resultState, resultImageCount } = computeResultStatus(product, resultMap, true);
       const isTarget = autoSelectAll || !autoSelectIds || autoSelectIds.has(product.id);
@@ -266,10 +499,120 @@ export function createAutoRunner(overrides = {}) {
       const eligible = product.imageIds.length > 0 && !product.nameError;
       const shouldAutoSelect = autoSelectAll || autoSelectIds?.has(product.id);
       const selected = shouldAutoSelect ? (eligible && resultState !== 'processed') : product.selected;
-      products.set(product.id, { ...product, resultState, resultImageCount, selected });
+      products.set(product.id, { ...product, resultState, resultImageCount, storeStates: {}, selected });
     }
     emitNow();
     return counts;
+  }
+
+  function setStores(nextStores = [], nextCustomRoots = null) {
+    stores = Array.isArray(nextStores) ? nextStores : [];
+    if (nextCustomRoots instanceof Map) {
+      customRootsByStoreId = new Map(nextCustomRoots);
+    }
+    if (!isLocked()) {
+      void syncResultStates();
+    } else {
+      emitNow();
+    }
+  }
+
+  function setTargetStoreIds(ids = []) {
+    targetStoreIds = Array.isArray(ids) ? [...ids] : [];
+    if (!stores.length) return;
+    for (const product of products.values()) {
+      const storeStates = product.storeStates ?? {};
+      const { resultState, resultImageCount } = aggregateStoreResultStatus(product, storeStates, targetStoreIds);
+      products.set(product.id, { ...product, resultState, resultImageCount });
+    }
+    emitNow();
+  }
+
+  function selectMissingForStores(ids = targetStoreIds) {
+    if (isLocked() || renaming) return;
+    const scoped = Array.isArray(ids) && ids.length ? ids : stores.map((store) => store.id);
+    for (const product of products.values()) {
+      const eligible = product.imageIds.length > 0 && !product.nameError;
+      if (!stores.length || !scoped.length) {
+        products.set(product.id, { ...product, selected: Boolean(eligible && product.resultState !== 'processed') });
+      } else {
+        const needsWork = scoped.some((storeId) => product.storeStates?.[storeId]?.state !== 'processed');
+        products.set(product.id, { ...product, selected: Boolean(eligible && needsWork) });
+      }
+    }
+    emitNow();
+  }
+
+  function getResultRootForStore(storeId) {
+    return customRootsByStoreId.get(storeId) || resultRoot;
+  }
+
+  async function readSavedImageFile(item) {
+    if (!item) return null;
+    const root = getResultRootForStore(item.storeId);
+    if (!root) return null;
+    return deps.readOutputImageFile(root, item.storeFolderCode, item.productFolderName, item.outputName);
+  }
+
+  function flushIndexToRoots(roots) {
+    const rootList = [...roots].filter(Boolean);
+    if (!rootList.length) return indexWriteChain;
+    indexWriteChain = indexWriteChain.then(async () => {
+      for (const root of rootList) {
+        try {
+          await deps.writeResultIndex(root, indexData);
+        } catch {
+          // Index write failure should never crash an already-written image.
+        }
+      }
+    });
+    return indexWriteChain;
+  }
+
+  async function markProductStoreVerified({ store, storeFolderCode, productFolderName, productName, verified }) {
+    if (isLocked() || disposed) return { ok: false, error: 'Đang chạy xử lý.' };
+    const code = store?.folderCode ?? storeFolderCode;
+    const storeId = store?.id ?? stores.find((s) => s.folderCode.toLowerCase() === String(code).toLowerCase())?.id ?? null;
+    const root = storeId ? getResultRootForStore(storeId) : resultRoot;
+    if (!root) return { ok: false, error: 'Chưa chọn thư mục lưu Result.' };
+    const perm = await deps.getWritePermission(root);
+    if (perm !== 'granted') return { ok: false, error: 'Cần cấp quyền ghi vào nơi lưu Result trước.' };
+
+    const nowIso = new Date(deps.now()).toISOString();
+    setProductStoreVerified(indexData, { store, storeFolderCode: code, productFolderName, productName, verified, now: nowIso });
+    await flushIndexToRoots(new Set([root, resultRoot].filter(Boolean)));
+    for (const product of products.values()) {
+      const productWithImages = { ...product, images: imagesOf(product) };
+      const storeStates = computeProductStoreMatrix(productWithImages, stores, storeScanMap, indexData);
+      const { resultState, resultImageCount } = aggregateStoreResultStatus(product, storeStates, targetStoreIds);
+      products.set(product.id, { ...product, resultState, resultImageCount, storeStates });
+    }
+    rebuildSavedItems();
+    emitNow();
+    return { ok: true };
+  }
+
+  async function renameSavedFile({ storeId, storeFolderCode, productFolderName, sourceFingerprint: fp, oldFileName, newBaseName }) {
+    if (isLocked() || disposed) throw new Error('Không thể đổi tên file khi đang xử lý.');
+    const root = getResultRootForStore(storeId);
+    if (!root) throw new Error('Chưa có quyền truy cập nơi lưu Result.');
+    let perm = await deps.getWritePermission(root);
+    if (perm === 'prompt') perm = await deps.requestWritePermission(root);
+    if (perm !== 'granted') throw new Error('Cần cấp quyền ghi vào nơi lưu Result để đổi tên file.');
+
+    const nextFileName = await deps.renameOutputImageFile(root, storeFolderCode, productFolderName, oldFileName, newBaseName);
+    const nowIso = new Date(deps.now()).toISOString();
+    renameIndexedSavedImage(indexData, {
+      storeFolderCode,
+      productFolderName,
+      fingerprint: fp,
+      oldOutputName: oldFileName,
+      newOutputName: nextFileName,
+      now: nowIso,
+    });
+    await flushIndexToRoots(new Set([root, resultRoot].filter(Boolean)));
+    await syncResultStates();
+    return { ok: true, fileName: nextFileName };
   }
 
   async function addScanned(scan, { permission }) {
@@ -797,8 +1140,8 @@ export function createAutoRunner(overrides = {}) {
     if (isLocked() || !products.has(id)) return;
     const order = [...products.keys()];
     const runIndex = run ? run.productIds.indexOf(id) : -1;
-    const outputWriter = run?.writers.get(id);
-    run?.writers.delete(id);
+    const outputWriter = run?.writers?.get(id);
+    run?.writers?.delete(id);
     forgetProduct(id);
     const next = await addScanned({ ...scan, parentHandle: product.parentHandle ?? null }, { permission });
     // The source folder is the same after rescanning; keep its Excel identity and imported name.
@@ -815,7 +1158,7 @@ export function createAutoRunner(overrides = {}) {
     entries.forEach(([key, value]) => products.set(key, value));
     if (runIndex >= 0) {
       run.productIds.splice(runIndex, 0, next.id);
-      run.writers.set(next.id, outputWriter);
+      if (run.writers) run.writers.set(next.id, outputWriter);
     }
     await syncResultStates();
   }
@@ -1036,7 +1379,410 @@ export function createAutoRunner(overrides = {}) {
     }
   }
 
+  function setStoreItem(storeRun, itemKey, patch) {
+    const item = storeRun.items.get(itemKey);
+    if (!item) return;
+    const next = { ...item, ...patch };
+    storeRun.items.set(itemKey, next);
+    const list = storeRun.itemsByProduct.get(item.productId);
+    if (list) {
+      const idx = list.findIndex((entry) => entry.key === itemKey);
+      if (idx >= 0) list[idx] = next;
+    }
+    emit();
+  }
+
+  function failStoreItem(storeRun, itemKey, code, message) {
+    setStoreItem(storeRun, itemKey, {
+      status: 'error',
+      errorCode: code,
+      errorMessage: message || IMAGE_ERROR_MESSAGES[code] || IMAGE_ERROR_MESSAGES.write_failed,
+    });
+  }
+
+  function cancelStoreItems(storeRun, keys) {
+    keys.forEach((key) => {
+      const item = storeRun.items.get(key);
+      if (item && item.status !== 'saved' && item.status !== 'skipped_existing' && item.status !== 'error') {
+        setStoreItem(storeRun, key, { status: 'cancelled' });
+      }
+    });
+  }
+
+  async function processStoreBatch(target, storeRun, segment, productId, keys, dirtyRoots) {
+    const product = products.get(productId);
+    const productFolderName = getOutputFolderName(product);
+    const writer = storeRun.writers.get(productId);
+    const prepared = [];
+    const cancelPrepared = () => cancelStoreItems(storeRun, prepared.map((item) => item.key));
+    const maxDimension = storeRun.outputSize === 'original' ? KEEP_ORIGINAL_SIZE : MAX_OUTPUT_DIMENSION;
+
+    // 1. read + logo, in source order
+    for (const key of keys) {
+      if (!isActive(target)) {
+        cancelStoreItems(storeRun, [key]);
+        continue;
+      }
+      const item = storeRun.items.get(key);
+      const firstRender = !item.rendered;
+      setStoreItem(storeRun, key, { status: 'reading', errorCode: null, errorMessage: null });
+      let file;
+      try {
+        file = await deps.readSourceFile(item);
+      } catch (error) {
+        if (!isCurrent(target)) return;
+        const code = classifyFileError(error);
+        if (code === 'permission') {
+          cancelStoreItems(storeRun, [key, ...keys.slice(keys.indexOf(key) + 1)]);
+          cancelPrepared();
+          blockProduct(productId, 'permission');
+          return;
+        }
+        if (code === 'source_changed') setStoreItem(storeRun, key, { suggestion: null, outputName: null });
+        failStoreItem(storeRun, key, code === 'source_changed' ? code : 'read_failed');
+        if (firstRender) segment.create.failed += 1;
+        continue;
+      }
+      if (!isActive(target)) {
+        cancelStoreItems(storeRun, [key]);
+        continue;
+      }
+      setStoreItem(storeRun, key, { status: 'rendering' });
+      try {
+        const { blob } = await deps.engine.render(file, storeRun.renderOptions, { maxDimension });
+        if (!isCurrent(target)) return;
+        prepared.push({ key, file, blob });
+        if (firstRender) {
+          segment.create.succeeded += 1;
+          setStoreItem(storeRun, key, { rendered: true });
+        }
+      } catch (error) {
+        if (!isCurrent(target)) return;
+        failStoreItem(storeRun, key, renderErrorCode(error, storeRun.outputSize));
+        if (firstRender) segment.create.failed += 1;
+      }
+    }
+    if (!isActive(target)) {
+      cancelPrepared();
+      return;
+    }
+
+    // 2. Smart AI reuse or fresh SEO naming
+    const needsAi = [];
+    for (const entry of prepared) {
+      const current = storeRun.items.get(entry.key);
+      if (current.suggestion) continue;
+      if (storeRun.store.namingMode === 'reuse') {
+        const cached = getCachedAiSuggestion(indexData, product.name, current.fingerprint);
+        if (cached) {
+          setStoreItem(storeRun, entry.key, {
+            suggestion: { name: cached.name, needsReview: cached.needsReview, reusedAi: true, aiRunId: null },
+          });
+          continue;
+        }
+      }
+      needsAi.push(entry);
+    }
+
+    if (needsAi.length) {
+      const payload = [];
+      const keyByImageId = new Map();
+      const usedAcrossOtherStores = [];
+      for (const entry of needsAi) {
+        const current = storeRun.items.get(entry.key);
+        setStoreItem(storeRun, entry.key, { status: 'naming' });
+        if (storeRun.store.namingMode === 'ai_fresh') {
+          usedAcrossOtherStores.push(...getUsedNamesForSource(indexData, productFolderName, current.fingerprint, storeRun.store.folderCode));
+        }
+        try {
+          const position = Math.min(current.position, IMAGE_NAME_LIMITS.maxPosition);
+          // Must match Edge Function IMAGE_ID_PATTERN (/^[A-Za-z0-9_-]{1,64}$/).
+          // Each request contains images of a single store and single product, so current.id is unique.
+          keyByImageId.set(current.id, entry.key);
+          payload.push({ id: current.id, position, dataUrl: await deps.createAiImageDataUrl({ sourceFile: entry.file }) });
+        } catch {
+          failStoreItem(storeRun, entry.key, 'ai_unreadable');
+        }
+        if (!isActive(target)) break;
+      }
+      if (!isActive(target)) {
+        cancelPrepared();
+        return;
+      }
+
+      if (payload.length) {
+        const effectivePrompt = storeRun.store.namingMode === 'ai_fresh'
+          ? buildStoreSeoPrompt(storeRun.prompt, storeRun.store, usedAcrossOtherStores)
+          : storeRun.prompt;
+
+        const response = await deps.requestNames({
+          productName: product.name,
+          prompt: effectivePrompt,
+          model: storeRun.model,
+          images: payload,
+          signal: target.controller.signal,
+          requestId: deps.newId(),
+          aiRunId: segment.aiRunId,
+        });
+        if (!isCurrent(target)) return;
+        if (response.code === 'aborted' || target.stopRequested) {
+          cancelPrepared();
+          return;
+        }
+        segment.aiRequests += 1;
+
+        if (response.error) {
+          if (ACCESS_REJECTIONS.has(response.code)) deps.onAccessRejected?.(response.code);
+          if (target.pause) {
+            cancelPrepared();
+            pauseRun(target, { retryAfterSeconds: response.retryAfterSeconds });
+            return;
+          }
+          target.aiFailureStreak += 1;
+          if (PAUSING_AI_CODES.has(response.code) || target.aiFailureStreak >= MAX_FAILED_BATCHES_IN_A_ROW) {
+            cancelPrepared();
+            pauseRun(target, { kind: 'ai', code: response.code, message: response.error, retryAfterSeconds: response.retryAfterSeconds });
+            return;
+          }
+          payload.forEach((item) => {
+            const key = keyByImageId.get(item.id);
+            if (key) failStoreItem(storeRun, key, 'ai_failed', response.error);
+          });
+        } else {
+          target.aiFailureStreak = 0;
+          const { suggestions, failedIds } = parseSuggestionResponse(payload.map((item) => item.id), response.data);
+          const nowIso = new Date(deps.now()).toISOString();
+          for (const [imageId, suggestion] of suggestions) {
+            const key = keyByImageId.get(imageId);
+            if (!key) continue;
+            const current = storeRun.items.get(key);
+            setStoreItem(storeRun, key, { suggestion: { ...suggestion, reusedAi: false, aiRunId: segment.aiRunId } });
+            // Cache first AI description so subsequent stores in "reuse" mode incur 0 extra AI calls.
+            if (current && (!getCachedAiSuggestion(indexData, product.name, current.fingerprint) || storeRun.store.namingMode === 'reuse')) {
+              putCachedAiSuggestion(indexData, {
+                productName: product.name,
+                fingerprint: current.fingerprint,
+                sourceName: current.sourceName,
+                suggestedName: suggestion.name,
+                needsReview: suggestion.needsReview,
+                now: nowIso,
+              });
+              dirtyRoots.add(storeRun.resultRoot);
+              if (resultRoot) dirtyRoots.add(resultRoot);
+            }
+          }
+          failedIds.forEach((imageId) => {
+            const key = keyByImageId.get(imageId);
+            if (key) failStoreItem(storeRun, key, 'ai_missing');
+          });
+        }
+      }
+    }
+
+    // 3. size + save with store-specific zero-collision base name
+    for (let index = 0; index < prepared.length; index += 1) {
+      const entry = prepared[index];
+      const current = storeRun.items.get(entry.key);
+      if (current.status === 'error' || !current.suggestion) {
+        entry.blob = null;
+        continue;
+      }
+      if (!isActive(target)) {
+        cancelStoreItems(storeRun, [entry.key]);
+        entry.blob = null;
+        continue;
+      }
+
+      let output = entry.blob;
+      if (storeRun.outputSize === '800x600') {
+        setStoreItem(storeRun, entry.key, { status: 'resizing' });
+        try {
+          output = await deps.engine.resize(entry.blob, 800, 600);
+        } catch {
+          if (!isCurrent(target)) return;
+          failStoreItem(storeRun, entry.key, 'resize_failed');
+          entry.blob = null;
+          continue;
+        }
+        if (!isCurrent(target)) return;
+        if (!isActive(target)) {
+          cancelStoreItems(storeRun, [entry.key]);
+          entry.blob = null;
+          continue;
+        }
+      }
+
+      setStoreItem(storeRun, entry.key, { status: 'writing' });
+      segment.write.attempted += 1;
+      try {
+        const baseName = composeStoreFileBaseName({
+          suggestedName: current.suggestion.name,
+          productName: product.name,
+          position: current.position,
+          store: storeRun.store,
+        });
+        const name = await writer.write(baseName, output, { preferredName: current.outputName });
+        segment.write.written += 1;
+        if (current.suggestion.aiRunId) {
+          segment.applied.set(current.suggestion.aiRunId, (segment.applied.get(current.suggestion.aiRunId) || 0) + 1);
+        }
+        const savedAt = new Date(deps.now()).toISOString();
+        setStoreItem(storeRun, entry.key, {
+          status: 'saved',
+          outputName: name,
+          needsReview: current.suggestion.needsReview,
+          reusedAi: Boolean(current.suggestion.reusedAi),
+          savedAt,
+        });
+        recordSavedStoreImage(indexData, {
+          store: storeRun.store,
+          productFolderName,
+          productName: product.name,
+          fingerprint: current.fingerprint,
+          sourceName: current.sourceName,
+          outputName: name,
+          savedAt,
+          needsReview: current.suggestion.needsReview,
+          reusedAi: Boolean(current.suggestion.reusedAi),
+          runId: target.runUuid,
+        });
+        dirtyRoots.add(storeRun.resultRoot);
+        if (resultRoot) dirtyRoots.add(resultRoot);
+        if (!isCurrent(target)) return;
+      } catch (error) {
+        if (!isCurrent(target)) return;
+        const code = classifyFileError(error);
+        if (error?.attemptedName) setStoreItem(storeRun, entry.key, { outputName: error.attemptedName });
+        if (RESULT_BLOCKING_CODES.has(code)) {
+          cancelStoreItems(storeRun, prepared.slice(index).map((item) => item.key));
+          if (code === 'permission' && storeRun.resultRoot === resultRoot) resultPermission = 'prompt';
+          pauseRun(target, {
+            kind: 'result',
+            code,
+            message: error?.code === 'result_is_file'
+              ? error.message
+              : `Không truy cập được nơi lưu Result của cửa hàng “${storeRun.store.name}”. Hãy cấp lại quyền lưu rồi tiếp tục.`,
+          });
+          return;
+        }
+        failStoreItem(storeRun, entry.key, code);
+        segment.write.failed += 1;
+        if (code === 'disk_full') {
+          cancelStoreItems(storeRun, prepared.slice(index + 1).map((item) => item.key));
+          pauseRun(target, { kind: 'disk', code, message: IMAGE_ERROR_MESSAGES.disk_full });
+          return;
+        }
+      } finally {
+        entry.blob = null;
+        output = null;
+      }
+    }
+  }
+
+  async function processMultiStoreSegment(target, segment) {
+    const dirtyRoots = new Set();
+    try {
+      for (let storeIndex = 0; storeIndex < target.storeRuns.length; storeIndex += 1) {
+        if (!isActive(target)) break;
+        const storeRun = target.storeRuns[storeIndex];
+        const hasPendingInStore = [...storeRun.items.values()].some((item) => PENDING.has(item.status));
+        if (!hasPendingInStore) continue;
+
+        target.activeStoreIndex = storeIndex;
+        emitNow();
+
+        const rootPerm = await deps.getWritePermission(storeRun.resultRoot);
+        if (storeRun.resultRoot === resultRoot) resultPermission = rootPerm;
+        if (!isActive(target)) return;
+        if (rootPerm !== 'granted') {
+          pauseRun(target, {
+            kind: 'result',
+            code: 'permission',
+            message: `Chưa có quyền ghi vào nơi lưu Result của cửa hàng “${storeRun.store.name}”. Hãy cấp quyền rồi tiếp tục.`,
+          });
+          return;
+        }
+
+        try {
+          await deps.engine.setLogo(storeRun.logoUrl);
+        } catch {
+          if (!isCurrent(target)) return;
+          pauseRun(target, {
+            kind: 'logo',
+            code: 'logo_failed',
+            message: `Không đọc được logo của cửa hàng “${storeRun.store.name}”. Hãy kiểm tra lại logo cửa hàng.`,
+          });
+          return;
+        }
+        if (!isActive(target)) return;
+
+        const productIds = [...target.productIds];
+        let nextProduct = 0;
+
+        async function processStoreProduct(productId) {
+          if (!isActive(target)) return;
+          const product = products.get(productId);
+          if (!product || product.blocked) return;
+          const queue = (storeRun.itemsByProduct.get(productId) ?? []).filter((item) => PENDING.has(item.status));
+          if (!queue.length) return;
+
+          const permission = await deps.getWritePermission(product.handle);
+          if (!isActive(target)) return;
+          if (permission !== 'granted') {
+            setProduct(productId, { permission });
+            blockProduct(productId, 'permission');
+            return;
+          }
+          target.activeProductIds.add(productId);
+          emit();
+
+          for (const batch of chunkArray(queue.map((item) => item.key), IMAGE_NAME_LIMITS.maxImagesPerRequest)) {
+            if (!isActive(target) || products.get(productId)?.blocked) break;
+            await processStoreBatch(target, storeRun, segment, productId, batch, dirtyRoots);
+            if (!isCurrent(target) || target.pause) return;
+          }
+          if (dirtyRoots.size) {
+            const toFlush = new Set(dirtyRoots);
+            dirtyRoots.clear();
+            await flushIndexToRoots(toFlush);
+          }
+        }
+
+        async function worker() {
+          while (isActive(target) && nextProduct < productIds.length) {
+            const productId = productIds[nextProduct++];
+            try {
+              await processStoreProduct(productId);
+            } catch (error) {
+              if (isCurrent(target)) pauseRun(target, { kind: 'unexpected', code: 'unexpected', message: error?.message || 'Lỗi không mong muốn.' });
+            } finally {
+              target.activeProductIds.delete(productId);
+              if (isCurrent(target)) {
+                const activeKeys = (storeRun.itemsByProduct.get(productId) ?? [])
+                  .filter((item) => ACTIVE.has(item.status))
+                  .map((item) => item.key);
+                cancelStoreItems(storeRun, activeKeys);
+                emit();
+              }
+            }
+          }
+        }
+
+        await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL_PRODUCTS, productIds.length) }, () => worker()));
+        if (!isCurrent(target) || target.pause) return;
+      }
+    } finally {
+      if (dirtyRoots.size) {
+        await flushIndexToRoots(dirtyRoots);
+      }
+    }
+  }
+
   async function processSegment(target, segment) {
+    if (target.mode === 'multi_store') {
+      await processMultiStoreSegment(target, segment);
+      return;
+    }
     const productIds = [...target.productIds];
     let nextProduct = 0;
     async function processProduct(productId) {
@@ -1094,15 +1840,17 @@ export function createAutoRunner(overrides = {}) {
   }
 
   function startSegment(target) {
-    const pendingIds = target.productIds.flatMap((id) => {
-      const product = products.get(id);
-      return product ? imagesOf(product).filter((image) => PENDING.has(image.status)) : [];
-    });
+    const pendingItems = target.mode === 'multi_store'
+      ? target.storeRuns.flatMap((sr) => [...sr.items.values()].filter((item) => PENDING.has(item.status)))
+      : target.productIds.flatMap((id) => {
+        const product = products.get(id);
+        return product ? imagesOf(product).filter((image) => PENDING.has(image.status)) : [];
+      });
     const segment = {
       aiRunId: deps.newId(),
       startedAt: deps.now(),
-      create: { requested: pendingIds.filter((image) => !image.rendered).length, succeeded: 0, failed: 0 },
-      write: { requested: pendingIds.length, attempted: 0, written: 0, failed: 0 },
+      create: { requested: pendingItems.filter((image) => !image.rendered).length, succeeded: 0, failed: 0 },
+      write: { requested: pendingItems.length, attempted: 0, written: 0, failed: 0 },
       applied: new Map(),
       aiRequests: 0,
     };
@@ -1121,16 +1869,18 @@ export function createAutoRunner(overrides = {}) {
         target.activeProductIds.clear();
         const finished = { ...segment, durationMs: deps.now() - segment.startedAt, aborted: Boolean(target.stopRequested) || disposed };
         if (isCurrent(target)) {
-          const pending = target.productIds.some((id) => {
-            const product = products.get(id);
-            return product && imagesOf(product).some((image) => PENDING.has(image.status));
-          });
+          const pending = target.mode === 'multi_store'
+            ? target.storeRuns.some((sr) => [...sr.items.values()].some((item) => PENDING.has(item.status)))
+            : target.productIds.some((id) => {
+              const product = products.get(id);
+              return product && imagesOf(product).some((image) => PENDING.has(image.status));
+            });
           if (target.stopRequested) target.pause = { kind: 'stopped', code: 'stopped', message: 'Đã dừng. Ảnh đã lưu được giữ nguyên.', until: null };
           else if (!target.pause && pending) target.pause = { kind: 'blocked', code: 'blocked', message: 'Một số sản phẩm cần cấp lại quyền hoặc xử lý lỗi thư mục trước khi tiếp tục.', until: null };
           target.state = target.pause ? 'paused' : 'finished';
           target.stopRequested = false;
           emitNow();
-          if (resultRoot) void syncResultStates();
+          if (resultRoot || customRootsByStoreId.size > 0) void syncResultStates();
         }
         try {
           deps.onSegmentEnd?.({ runId: target.id, imageBatchId: target.imageBatchId, config: target.config, segment: finished });
@@ -1142,23 +1892,47 @@ export function createAutoRunner(overrides = {}) {
   }
 
   /**
-   * "Bắt đầu xử lý": checks the selection again, fixes the configuration for the
-   * whole run and starts. Resolves { ok } or { ok: false, reason, products? }.
-   * @param {{ renderOptions: object, outputSize: 'original' | '800x600', model: string, prompt: string }} config
+   * "Bắt đầu xử lý": supports both legacy single-store mode and smart multi-store batch mode
+   * (when `config.storeTargets` is a non-empty array).
+   * Resolves { ok } or { ok: false, reason, products?, storeName? }.
    */
   async function start(config) {
     if (isLocked() || picking || granting || renaming || disposed) return { ok: false, reason: 'busy' };
     if (!deps.engine) return { ok: false, reason: 'engine' };
-    const ready = [...products.values()].filter((product) => product.selected && product.imageIds.length && !product.nameError);
+
+    const isMultiStore = Array.isArray(config?.storeTargets) && config.storeTargets.length > 0;
+    const onlyProductSet = config?.onlyProductIds ? new Set(config.onlyProductIds) : null;
+    const onlyImageSet = config?.onlyImageIds ? new Set(config.onlyImageIds) : null;
+
+    const ready = [...products.values()].filter((product) => {
+      const selectedMatch = onlyProductSet ? onlyProductSet.has(product.id) : product.selected;
+      return selectedMatch && product.imageIds.length && !product.nameError;
+    });
     if (!ready.length) return { ok: false, reason: 'no_images' };
-    if (!resultRoot) return { ok: false, reason: 'result_root' };
-    resultPermission = await deps.getWritePermission(resultRoot);
-    if (resultPermission !== 'granted') {
-      emitNow();
-      return { ok: false, reason: 'result_permission' };
-    }
-    const invalidNames = [...products.values()].filter((product) => product.selected && product.nameError);
+
+    const invalidNames = [...products.values()].filter((product) => (onlyProductSet ? onlyProductSet.has(product.id) : product.selected) && product.nameError);
     if (invalidNames.length) return { ok: false, reason: 'product_name', products: invalidNames.map((product) => product.name) };
+
+    if (isMultiStore) {
+      for (const target of config.storeTargets) {
+        if (!target.logoUrl) return { ok: false, reason: 'store_logo', storeName: target.store?.name };
+        const storeRoot = target.resultRoot || getResultRootForStore(target.store.id);
+        if (!storeRoot) return { ok: false, reason: 'result_root', storeName: target.store?.name };
+        const perm = await deps.getWritePermission(storeRoot);
+        if (storeRoot === resultRoot) resultPermission = perm;
+        if (perm !== 'granted') {
+          emitNow();
+          return { ok: false, reason: 'result_permission', storeName: target.store?.name };
+        }
+      }
+    } else {
+      if (!resultRoot) return { ok: false, reason: 'result_root' };
+      resultPermission = await deps.getWritePermission(resultRoot);
+      if (resultPermission !== 'granted') {
+        emitNow();
+        return { ok: false, reason: 'result_permission' };
+      }
+    }
 
     const missing = [];
     for (const product of ready) {
@@ -1173,6 +1947,100 @@ export function createAutoRunner(overrides = {}) {
 
     for (const product of ready) {
       products.set(product.id, { ...products.get(product.id), blocked: null });
+    }
+
+    if (isMultiStore) {
+      const runUuid = deps.newId();
+      lastSessionRunId = runUuid;
+      const allProductDescriptors = [...products.values()].map((product) => ({ ...product, folderName: getOutputFolderName(product) }));
+      const onlyMissingImages = config.onlyMissingImages !== false && !onlyImageSet;
+
+      const storeRuns = config.storeTargets.map((target) => {
+        const storeRoot = target.resultRoot || getResultRootForStore(target.store.id);
+        const items = new Map();
+        const itemsByProduct = new Map();
+
+        for (const product of ready) {
+          const storeState = product.storeStates?.[target.store.id];
+          const savedMap = storeState?.savedByFingerprint ?? {};
+          const list = [];
+          for (const image of imagesOf(product)) {
+            if (onlyImageSet && !onlyImageSet.has(image.id)) continue;
+            const fp = sourceFingerprint(image);
+            const existingSaved = onlyMissingImages ? savedMap[fp] : null;
+            const key = `${target.store.id}::${image.id}`;
+            const jobItem = {
+              key,
+              id: image.id,
+              storeId: target.store.id,
+              storeName: target.store.name,
+              storeFolderCode: target.store.folderCode,
+              productId: product.id,
+              handle: image.handle,
+              sourceName: image.sourceName,
+              size: image.size,
+              lastModified: image.lastModified,
+              fingerprint: fp,
+              position: image.position,
+              status: existingSaved ? 'skipped_existing' : 'queued',
+              errorCode: null,
+              errorMessage: null,
+              suggestion: null,
+              outputName: existingSaved?.outputName ?? null,
+              needsReview: Boolean(existingSaved?.needsReview),
+              reusedAi: Boolean(existingSaved?.reusedAi),
+              rendered: false,
+              savedAt: existingSaved?.savedAt ?? null,
+            };
+            items.set(key, jobItem);
+            list.push(jobItem);
+          }
+          itemsByProduct.set(product.id, list);
+        }
+
+        return {
+          store: target.store,
+          logoUrl: target.logoUrl,
+          renderOptions: Object.freeze({ ...target.renderOptions }),
+          outputSize: target.outputSize || target.store.outputSize || '800x600',
+          model: target.model,
+          prompt: target.prompt,
+          resultRoot: storeRoot,
+          writers: createResultCollection(storeRoot, allProductDescriptors, { storeFolderCode: target.store.folderCode }),
+          items,
+          itemsByProduct,
+        };
+      });
+
+      const hasAnyQueued = storeRuns.some((sr) => [...sr.items.values()].some((item) => item.status === 'queued'));
+      if (!hasAnyQueued) {
+        return { ok: false, reason: 'all_processed' };
+      }
+
+      run = {
+        id: (runSeq += 1),
+        runUuid,
+        mode: 'multi_store',
+        imageBatchId: deps.newId(),
+        config: Object.freeze({
+          outputSize: storeRuns[0]?.outputSize || '800x600',
+          onlyMissingImages,
+          storeNames: storeRuns.map((sr) => sr.store.name),
+        }),
+        productIds: ready.map((product) => product.id),
+        storeRuns,
+        activeStoreIndex: 0,
+        resultRoot,
+        state: 'running',
+        pause: null,
+        startedAt: deps.now(),
+        activeProductIds: new Set(),
+      };
+      startSegment(run);
+      return { ok: true };
+    }
+
+    for (const product of ready) {
       for (const id of product.imageIds) {
         images.set(id, {
           ...images.get(id), status: 'queued', errorCode: null, errorMessage: null, suggestion: null, outputName: null, needsReview: false, rendered: false,
@@ -1182,6 +2050,7 @@ export function createAutoRunner(overrides = {}) {
 
     run = {
       id: (runSeq += 1),
+      mode: 'single',
       imageBatchId: deps.newId(),
       config: Object.freeze({ ...config, renderOptions: Object.freeze({ ...config.renderOptions }) }),
       productIds: ready.map((product) => product.id),
@@ -1221,6 +2090,16 @@ export function createAutoRunner(overrides = {}) {
   /** "Thử lại ảnh lỗi": AI names already received are reused; files are rendered again from the originals. */
   function retryErrors() {
     if (!run || isLocked() || picking || granting || renaming || disposed) return { ok: false, reason: 'busy' };
+    if (run.mode === 'multi_store') {
+      for (const sr of run.storeRuns) {
+        for (const [key, item] of sr.items) {
+          if (item.status === 'error' && item.errorCode !== 'source_changed') {
+            setStoreItem(sr, key, { status: 'queued', errorCode: null, errorMessage: null });
+          }
+        }
+      }
+      return resume();
+    }
     for (const id of run.productIds) {
       const product = products.get(id);
       if (!product) continue;
@@ -1264,6 +2143,13 @@ export function createAutoRunner(overrides = {}) {
     },
     /** Resolves when the current loop has ended (tests, unmount). */
     idle: () => run?.loop ?? Promise.resolve(),
+    setStores,
+    setTargetStoreIds,
+    selectMissingForStores,
+    getResultRootForStore,
+    readSavedImageFile,
+    markProductStoreVerified,
+    renameSavedFile,
     addProductFolder,
     addDroppedFolders,
     addParentFolder,

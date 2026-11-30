@@ -105,6 +105,10 @@ test.beforeEach(() => {
   globalThis.__aiRenameSession = undefined;
   globalThis.__watermarkCountRows = undefined;
   globalThis.__folderNamingDrafts = new Map();
+  globalThis.__watermarkStores = undefined;
+  globalThis.__watermarkStoresError = undefined;
+  globalThis.__storeLogoCache = new Map();
+  globalThis.__storeResultRoots = new Map();
   localStorage.clear();
   dom.window.isSecureContext = true;
   dom.window.showDirectoryPicker = async () => {
@@ -113,7 +117,15 @@ test.beforeEach(() => {
     return next;
   };
   globalThis.fetch = async (url, init) => {
+    if (!init?.body) {
+      return new Response(new Blob(['fake-logo'], { type: 'image/png' }), { status: 200, headers: { 'Content-Type': 'image/png' } });
+    }
     const body = JSON.parse(init.body);
+    if (Array.isArray(body?.images)) {
+      for (const img of body.images) {
+        assert.match(img.id, /^[A-Za-z0-9_-]{1,64}$/, `invalid Edge Function imageId: ${img.id}`);
+      }
+    }
     fetchCalls.push({ url, headers: init.headers, body, signal: init.signal });
     return respond(body, init);
   };
@@ -874,4 +886,128 @@ test('only admins and Pro+ plans pass the /watermark/auto gate', async () => {
     await act(async () => { root.unmount(); });
     root = null;
   }
+});
+
+test('team multi-store UI: matrix progress, Store A -> batch C (0 extra AI) & D, inspector verify & inline rename', async () => {
+  globalThis.__watermarkStores = [
+    {
+      id: 'st-a', name: 'Cửa hàng A', folder_code: 'CuaHangA', color: '#2563EB',
+      logo_path: 'blob:logo-a', logo_name: 'a.png',
+      watermark_options: { size: 50, opacity: 70, margin: 2, tiled: false, logoPosition: 'bottom-right' },
+      output_size: '800x600', naming_mode: 'reuse', name_prefix: '', name_suffix: 'cha', custom_prompt: '', is_active: true, sort_order: 1,
+    },
+    {
+      id: 'st-c', name: 'Cửa hàng C', folder_code: 'CuaHangC', color: '#059669',
+      logo_path: 'blob:logo-c', logo_name: 'c.png',
+      watermark_options: { size: 55, opacity: 75, margin: 2, tiled: false, logoPosition: 'top-left' },
+      output_size: '800x600', naming_mode: 'reuse', name_prefix: 'chc', name_suffix: '', custom_prompt: '', is_active: true, sort_order: 2,
+    },
+    {
+      id: 'st-d', name: 'Cửa hàng D', folder_code: 'CuaHangD', color: '#D97706',
+      logo_path: 'blob:logo-d', logo_name: 'd.png',
+      watermark_options: { size: 45, opacity: 65, margin: 3, tiled: false, logoPosition: 'center' },
+      output_size: 'original', naming_mode: 'ai_fresh', name_prefix: '', name_suffix: 'shopd', custom_prompt: 'Prompt D riêng', is_active: true, sort_order: 3,
+    },
+  ];
+  const parent = makeTree('SanPham', {
+    'Máy khoan': imagesSpec(2),
+    'Máy mài': imagesSpec(1),
+  });
+  picks.push(parent);
+  await render();
+
+  // Non-admin Pro user sees all 3 team stores without admin "+ Thêm cửa hàng" button.
+  assert.match(text(), /Quản lý theo cửa hàng/);
+  assert.match(text(), /Cửa hàng A/);
+  assert.match(text(), /Cửa hàng C/);
+  assert.match(text(), /Cửa hàng D/);
+  assert.equal(button('+ Thêm cửa hàng'), undefined);
+
+  await click(button('Chọn thư mục cha'));
+  await waitFor(() => /3 ảnh đã chọn/.test(text()), 'products loaded');
+  // Matrix cells appear per store.
+  assert.match(document.querySelector('.wma-store-matrix').textContent, /Cửa hàng A:/);
+  assert.match(document.querySelector('.wma-store-matrix').textContent, /Cửa hàng C:/);
+
+  // Run Store A (selected by default).
+  await click(button('Bắt đầu xử lý'));
+  await waitFor(() => /Hoàn tất\./.test(document.querySelector('.wma-summary')?.textContent || ''), 'Store A finished');
+  assert.equal(fetchCalls.length, 2); // 1 per product
+  const resDir = parent.file('Result').handle;
+  assert.deepEqual([...resDir.file('CuaHangA').handle.file('Máy khoan').handle.children.keys()].sort(), [
+    'may-khoan-goc-1-cha.jpg',
+    'may-khoan-goc-2-cha.jpg',
+  ]);
+
+  // Uncheck Store A, check Store C and Store D, select missing, and run batch!
+  const storeCheckboxes = [...document.querySelectorAll('.wma-store-check input[type="checkbox"]')];
+  await click(storeCheckboxes[0]); // uncheck A
+  await click(storeCheckboxes[1]); // check C
+  await click(storeCheckboxes[2]); // check D
+  await click(button('Chỉ chọn phần còn thiếu'));
+
+  const aiBeforeCD = fetchCalls.length;
+  await click(button('Bắt đầu lượt mới'));
+  await waitFor(() => /qua 2 cửa hàng/.test(document.querySelector('.wma-summary')?.textContent || ''), 'Batch C & D finished');
+  // Store C reused all 3 AI names (0 AI calls); only Store D (ai_fresh) called AI (2 requests).
+  assert.equal(fetchCalls.length - aiBeforeCD, 2);
+  assert.match(document.querySelector('.wma-summary').textContent, /tái sử dụng AI cho 3 ảnh/);
+  assert.deepEqual([...resDir.file('CuaHangC').handle.file('Máy khoan').handle.children.keys()].sort(), [
+    'chc-may-khoan-goc-1.jpg',
+    'chc-may-khoan-goc-2.jpg',
+  ]);
+  assert.deepEqual([...resDir.file('CuaHangD').handle.file('Máy khoan').handle.children.keys()].sort(), [
+    'may-khoan-goc-1-shopd.jpg',
+    'may-khoan-goc-2-shopd.jpg',
+  ]);
+
+  // SavedProductsInspector shows newly saved products, lets user rename inline and mark verified.
+  await waitFor(() => /Kiểm tra sản phẩm mới lưu/.test(text()) && document.querySelectorAll('.wma-saved-tile').length > 0, 'inspector populated');
+  await click(button('Đổi tên'));
+  const renameInput = document.querySelector('.wma-saved-rename input');
+  assert.ok(renameInput, 'inline rename input shown');
+  await edit(renameInput, 'anh-moi-da-doi-ten');
+  await click(button('Lưu tên'));
+  await waitFor(() => /anh-moi-da-doi-ten\.jpg/.test(text()), 'renamed in inspector');
+  await click(button('Đánh dấu đã duyệt'));
+  await waitFor(() => /Đã duyệt ✓/.test(text()) || /Không có ảnh nào khớp bộ lọc/.test(text()), 'verified persisted');
+});
+
+test('admin sees store CRUD controls and can create a new team store profile', async () => {
+  globalThis.__watermarkStores = [];
+  root = createRoot(document.querySelector('#root'));
+  await act(async () => {
+    root.render(React.createElement(HelmetProvider, null,
+      React.createElement(ThemeProvider, null,
+        React.createElement(AuthContext.Provider, { value: { ...USER, profile: { role: 'admin', plan: 'enterprise', status: 'active' } } },
+          React.createElement(MemoryRouter, { initialEntries: ['/tools/watermark/auto'] },
+            React.createElement(Routes, null,
+              React.createElement(Route, { path: '/tools/watermark/auto', element: React.createElement(WatermarkAuto) }),
+            ))))));
+  });
+  await settle(60);
+
+  await click(button('+ Thêm cửa hàng'));
+  const modal = document.querySelector('.wma-store-modal');
+  assert.ok(modal.hasAttribute('open'));
+  const nameInput = modal.querySelector('input[placeholder*="Cửa hàng A"]');
+  await edit(nameInput, 'Cửa hàng Mới');
+
+  // Verify Kích thước logo, Độ rõ của logo sliders and inline Vị trí logo work inside the store modal.
+  const sizeSlider = modal.querySelector('input[aria-label="Kích thước logo"]');
+  const opacitySlider = modal.querySelector('input[aria-label="Độ rõ của logo"]');
+  await edit(sizeSlider, '120');
+  await edit(opacitySlider, '85');
+  assert.equal(sizeSlider.value, '120');
+  assert.equal(opacitySlider.value, '85');
+  await click(modal.querySelector('button[aria-label="Dưới phải"]'));
+
+  await click(button('Tạo cửa hàng'));
+  await waitFor(() => !modal.hasAttribute('open'), 'store modal closed');
+  assert.equal(globalThis.__watermarkStores.length, 1);
+  assert.equal(globalThis.__watermarkStores[0].folder_code, 'CuaHangMoi');
+  assert.equal(globalThis.__watermarkStores[0].name_suffix, 'cua-hang-moi');
+  assert.equal(globalThis.__watermarkStores[0].watermark_options.size, 120);
+  assert.equal(globalThis.__watermarkStores[0].watermark_options.opacity, 85);
+  assert.equal(globalThis.__watermarkStores[0].watermark_options.logoPosition, 'bottom-right');
 });

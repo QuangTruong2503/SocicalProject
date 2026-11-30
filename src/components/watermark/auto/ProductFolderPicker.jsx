@@ -49,7 +49,46 @@ function PermissionBadge({ permission }) {
   return <span className="wma-perm is-prompt">Quyền ghi: chưa cấp</span>;
 }
 
-function ProductRow({ product, locked, bulkPermission, onToggle, onRemove, onRequestPermission, onRescan }) {
+function StoreMatrixRow({ product, stores, selectedStoreIds }) {
+  if (!stores?.length || !product.storeStates || Object.keys(product.storeStates).length === 0) return null;
+  const targeted = new Set(selectedStoreIds ?? []);
+  return (
+    <div className="wma-store-matrix" aria-label={`Tiến độ theo cửa hàng của ${product.name}`}>
+      {stores.map((store) => {
+        const entry = product.storeStates[store.id];
+        if (!entry) return null;
+        const isTargeted = targeted.has(store.id);
+        let statusClass = 'is-new';
+        let label = `Mới (0/${entry.totalCount})`;
+        if (entry.state === 'processed') {
+          statusClass = entry.verifiedAt ? 'is-verified' : 'is-done';
+          label = entry.verifiedAt
+            ? `✓ ${entry.savedCount}/${entry.totalCount} · Đã duyệt`
+            : `✓ ${entry.savedCount}/${entry.totalCount} · Mới lưu`;
+        } else if (entry.state === 'partial') {
+          statusClass = 'is-partial';
+          label = `Thiếu (${entry.savedCount}/${entry.totalCount})`;
+        } else if (entry.state === 'empty') {
+          statusClass = 'is-empty';
+          label = 'Trống';
+        }
+        return (
+          <span
+            key={store.id}
+            className={`wma-matrix-cell ${statusClass}${isTargeted ? ' is-targeted' : ''}`}
+            style={{ '--wma-store-color': store.color }}
+            title={`${store.name}: ${label}${entry.reviewCount ? ` (${entry.reviewCount} cần kiểm tra)` : ''}`}
+          >
+            <span className="wma-store-dot" aria-hidden="true" />
+            <strong>{store.name}:</strong> {label}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function ProductRow({ product, stores, selectedStoreIds, locked, bulkPermission, onToggle, onRemove, onRequestPermission, onRescan }) {
   const eligible = isEligible(product);
   const skipped = product.unsupported + product.invalid;
   const checkboxId = `wma-select-${product.id}`;
@@ -69,12 +108,13 @@ function ProductRow({ product, locked, bulkPermission, onToggle, onRemove, onReq
       <div className="wma-product-body">
         <div className="wma-product-title">
           <label htmlFor={checkboxId} title={product.name}>{product.name}</label>
-          <ResultStateChip product={product} />
+          {(!stores || stores.length === 0) && <ResultStateChip product={product} />}
           <ProductStatusChip product={product} />
         </div>
         <span className="wma-product-path" title={product.relativePath}>{product.relativePath}</span>
         <span className="wma-product-id">ID: {product.excelId}</span>
         {product.outputFolderName && <span className="wma-product-output">Folder kết quả: {getOutputFolderName(product)}</span>}
+        <StoreMatrixRow product={product} stores={stores} selectedStoreIds={selectedStoreIds} />
         <div className="wma-product-meta">
           <span>{product.imageIds.length} ảnh hợp lệ</span>
           {skipped > 0 && (
@@ -119,6 +159,11 @@ function ProductRow({ product, locked, bulkPermission, onToggle, onRemove, onReq
  */
 export default function ProductFolderPicker({
   products,
+  stores = [],
+  selectedStoreIds = [],
+  onlyMissingImages = true,
+  onOnlyMissingImagesChange,
+  legacyResultCount = 0,
   notices,
   picking,
   granting,
@@ -149,6 +194,7 @@ export default function ProductFolderPicker({
   const [dragging, setDragging] = useState(false);
   const [listFilter, setListFilter] = useState('all');
   const excelInput = useRef(null);
+  const multiStore = stores.length > 0;
   const selected = products.filter((product) => product.selected);
   const selectedImages = selected.reduce((sum, product) => sum + product.imageIds.length, 0);
   const eligible = products.filter(isEligible);
@@ -157,13 +203,20 @@ export default function ProductFolderPicker({
   const allSelected = eligible.length > 0 && eligible.every((product) => product.selected);
   const processedProducts = products.filter((product) => product.resultState === 'processed');
   const unprocessedProducts = products.filter((product) => product.resultState !== 'processed');
-  const hasResultDiff = processedProducts.length > 0 || products.some((product) => product.resultState === 'partial');
+  const unverifiedProducts = multiStore
+    ? products.filter((product) => Object.values(product.storeStates ?? {}).some((entry) => entry.unverified))
+    : [];
+  const hasResultDiff = processedProducts.length > 0
+    || products.some((product) => product.resultState === 'partial')
+    || unverifiedProducts.length > 0;
   const activeFilter = hasResultDiff ? listFilter : 'all';
   const visibleProducts = activeFilter === 'processed'
     ? processedProducts
     : activeFilter === 'unprocessed'
       ? unprocessedProducts
-      : products;
+      : activeFilter === 'unverified'
+        ? unverifiedProducts
+        : products;
   const showScopeToggle = selected.length > 0 && selected.length < products.length && typeof onNamingScopeChange === 'function';
   const namingDisabled = locked || picking || granting || renaming;
   const listLocked = namingDisabled || Boolean(namingStatus?.busy);
@@ -297,31 +350,52 @@ export default function ProductFolderPicker({
                 />
                 Chọn tất cả
               </label>
-              {processedProducts.length > 0 && onSelectUnprocessed && (
+              {(processedProducts.length > 0 || multiStore) && onSelectUnprocessed && (
                 <button
                   type="button"
                   className="wm-btn-outline wm-btn-small"
                   disabled={listLocked}
                   onClick={onSelectUnprocessed}
                 >
-                  Chỉ chọn chưa xử lý
+                  {multiStore ? 'Chỉ chọn phần còn thiếu' : 'Chỉ chọn chưa xử lý'}
                 </button>
+              )}
+              {multiStore && typeof onOnlyMissingImagesChange === 'function' && (
+                <label className="wma-check-all wma-skip-existing-toggle">
+                  <input
+                    type="checkbox"
+                    checked={onlyMissingImages}
+                    disabled={listLocked}
+                    onChange={(event) => onOnlyMissingImagesChange(event.target.checked)}
+                  />
+                  Bỏ qua ảnh đã có sẵn trong cửa hàng
+                </label>
               )}
             </div>
             <span aria-live="polite">
               <strong>{selected.length}</strong> sản phẩm · <strong>{selectedImages}</strong> ảnh đã chọn
             </span>
           </div>
+          {multiStore && legacyResultCount > 0 && (
+            <p className="wma-hint">
+              Phát hiện {legacyResultCount} thư mục kết quả kiểu cũ nằm trực tiếp trong <code>Result/</code> (được giữ nguyên, không bị ghi đè khi lưu vào <code>Result/&lt;Cửa hàng&gt;/</code>).
+            </p>
+          )}
           {hasResultDiff && (
             <div className="wma-list-filters" role="group" aria-label="Lọc danh sách thư mục">
               <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'all'} onClick={() => setListFilter('all')}>
                 Tất cả <span>{products.length}</span>
               </button>
               <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'unprocessed'} onClick={() => setListFilter('unprocessed')}>
-                Chưa xử lý <span>{unprocessedProducts.length}</span>
+                {multiStore ? 'Còn thiếu ở CH đang chọn' : 'Chưa xử lý'} <span>{unprocessedProducts.length}</span>
               </button>
+              {multiStore && unverifiedProducts.length > 0 && (
+                <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'unverified'} onClick={() => setListFilter('unverified')}>
+                  Mới lưu (chưa duyệt) <span>{unverifiedProducts.length}</span>
+                </button>
+              )}
               <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'processed'} onClick={() => setListFilter('processed')}>
-                Đã xử lý <span>{processedProducts.length}</span>
+                {multiStore ? 'Đã xong CH đang chọn' : 'Đã xử lý'} <span>{processedProducts.length}</span>
               </button>
             </div>
           )}
@@ -330,6 +404,8 @@ export default function ProductFolderPicker({
               <ProductRow
                 key={product.id}
                 product={product}
+                stores={stores}
+                selectedStoreIds={selectedStoreIds}
                 locked={listLocked}
                 bulkPermission={bulkPermission}
                 onToggle={onToggle}

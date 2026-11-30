@@ -149,3 +149,23 @@ export function saveFolderNamingDraft(userId, draft) {
 export function loadFolderNamingDraft(userId) {
   return loadValue(`folder-naming:${userId}`);
 }
+
+export function saveStoreLogoCache(cacheKey, fileOrBlob) {
+  return saveAsset(`store-logo:${cacheKey}`, fileOrBlob);
+}
+
+export function loadStoreLogoCache(cacheKey) {
+  return loadAsset(`store-logo:${cacheKey}`);
+}
+
+export function saveStoreResultRoot(storeId, handle) {
+  return saveValue(`store-root:${storeId}`, handle);
+}
+
+export function loadStoreResultRoot(storeId) {
+  return loadValue(`store-root:${storeId}`);
+}
+
+export function clearStoreResultRoot(storeId) {
+  return clearAsset(`store-root:${storeId}`);
+}

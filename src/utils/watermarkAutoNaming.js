@@ -74,6 +74,7 @@ const STATUS_LABELS = {
   resizing: 'Đang chỉnh kích thước',
   writing: 'Đang lưu',
   saved: 'Đã lưu',
+  skipped_existing: 'Đã có (bỏ qua)',
   error: 'Lỗi',
 };
 

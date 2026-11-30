@@ -19,15 +19,17 @@ function ProductImages({ product }) {
     <>
       <ol className="wma-image-list">
         {shown.map((image) => (
-          <li key={image.id} className={`wma-image-row is-${image.status}`}>
+          <li key={image.key || image.id} className={`wma-image-row is-${image.status}`}>
             <span className="wma-image-source" title={image.sourceName}>{image.sourceName}</span>
             <span className="wma-image-arrow" aria-hidden="true">→</span>
             <span className="wma-image-target">
-              {image.status === 'saved' ? (
+              {image.status === 'saved' || image.status === 'skipped_existing' ? (
                 <span title={`${product.outputFolderPath}/${image.outputName}`}>{image.outputName}</span>
               ) : (
                 <span className="wma-image-state">{imageStatusLabel(image.status)}</span>
               )}
+              {image.status === 'skipped_existing' && <span className="wma-chip wma-chip--result-done">Đã có sẵn</span>}
+              {image.status === 'saved' && image.reusedAi && <span className="wma-chip wma-chip--reused">Tái sử dụng AI</span>}
               {image.status === 'saved' && image.needsReview && <span className="wma-chip wma-chip--review">Cần kiểm tra</span>}
             </span>
             {image.status === 'error' && <span className="wma-image-error">{image.errorMessage}</span>}
@@ -84,11 +86,16 @@ export default function AutoProcessingProgress({
   onDownloadCsv,
 }) {
   const running = run?.state === 'running' || run?.state === 'stopping';
-  const done = run ? run.saved + run.errors : 0;
+  const isMultiStore = run?.mode === 'multi_store';
+  const done = run ? run.saved + (run.skipped || 0) + run.errors : 0;
   const percent = run?.total ? Math.round((done / run.total) * 100) : 0;
   const waitMs = run?.pause?.until ? run.pause.until - now : 0;
   const finishedOrPaused = run && (run.state === 'finished' || run.state === 'paused');
-  const summary = run && describeRunSummary(run);
+  const summary = run && (
+    isMultiStore
+      ? `Đã lưu ${run.saved}/${run.total} ảnh qua ${run.totalStores} cửa hàng${run.skipped ? `; bỏ qua ${run.skipped} ảnh đã có` : ''}${run.reusedAi ? `; tái sử dụng AI cho ${run.reusedAi} ảnh` : ''}; ${run.errors} lỗi; ${run.review} cần kiểm tra.`
+      : describeRunSummary(run)
+  );
 
   return (
     <section className="wm-card wma-step" aria-labelledby="wma-step-run">
@@ -146,11 +153,18 @@ export default function AutoProcessingProgress({
 
       {run && (
         <div className="wma-progress" aria-live="polite">
+          {isMultiStore && running && run.activeStoreName && (
+            <p className="wma-current">
+              Cửa hàng ({run.activeStoreIndex + 1}/{run.totalStores}): <strong>{run.activeStoreName}</strong>
+            </p>
+          )}
           <div className="wma-progress-bar" role="progressbar" aria-valuemin={0} aria-valuemax={run.total} aria-valuenow={done} aria-label="Tiến độ">
             <span style={{ width: `${percent}%` }} />
           </div>
           <dl className="wma-counters">
             <div><dt>Đã lưu</dt><dd>{run.saved}/{run.total}</dd></div>
+            {isMultiStore && <div><dt>Tái sử dụng AI</dt><dd>{run.reusedAi}</dd></div>}
+            {isMultiStore && run.skipped > 0 && <div><dt>Đã có (bỏ qua)</dt><dd>{run.skipped}</dd></div>}
             <div><dt>Lỗi</dt><dd>{run.errors}</dd></div>
             <div><dt>Cần kiểm tra</dt><dd>{run.review}</dd></div>
             <div><dt>Còn chờ</dt><dd>{run.pending}</dd></div>
@@ -189,7 +203,35 @@ export default function AutoProcessingProgress({
         </div>
       )}
 
-      {run && runProducts.length > 0 && (
+      {run && isMultiStore && run.storeProgress?.length > 0 && (
+        <div className="wma-details" aria-label="Chi tiết theo cửa hàng và sản phẩm">
+          {run.storeProgress.map((sp) => (
+            <div key={sp.storeId} className="wma-store-run-group" style={{ '--wma-store-color': sp.storeColor }}>
+              <div className="wma-store-run-head">
+                <span className="wma-store-dot" aria-hidden="true" />
+                <strong>{sp.storeName}</strong>
+                <span className="wma-detail-count">
+                  {sp.saved}/{sp.total} đã lưu
+                  {sp.reusedAi > 0 && ` · ${sp.reusedAi} tái sử dụng AI`}
+                  {sp.skipped > 0 && ` · ${sp.skipped} đã có`}
+                  {sp.errors > 0 && ` · ${sp.errors} lỗi`}
+                </span>
+              </div>
+              {sp.products.map((product) => (
+                <ProductDetails
+                  key={`${sp.storeId}:${product.id}`}
+                  product={{
+                    ...product,
+                    status: product.counts.error ? 'partial' : (product.counts.saved + product.counts.skipped === product.images.length ? 'done' : 'waiting'),
+                  }}
+                />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {run && !isMultiStore && runProducts.length > 0 && (
         <div className="wma-details" aria-label="Chi tiết theo sản phẩm">
           {runProducts.map((product) => <ProductDetails key={product.id} product={product} />)}
         </div>

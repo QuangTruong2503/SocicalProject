@@ -5,6 +5,12 @@
  * go to "<chosen root>/Result/<product>". Source files are only read, never renamed or written.
  */
 import { nextAvailableFileName } from './watermarkAutoNaming.js';
+import {
+  RESULT_INDEX_FILE,
+  createEmptyResultIndex,
+  parseResultIndex,
+  serializeResultIndex,
+} from './watermarkAutoStores.js';
 
 export const RESULT_FOLDER_NAME = 'Named';
 export const COLLECTION_FOLDER_NAME = 'Result';
@@ -524,14 +530,218 @@ async function ensureChildDirectory(parent, name) {
   return parent.getDirectoryHandle(name, { create: true });
 }
 
+/** Find existing child directory case-insensitively without creating it. */
+async function findChildDirectory(parent, name) {
+  if (!parent || !name) return null;
+  const target = String(name).toLowerCase();
+  try {
+    for await (const entry of parent.values()) {
+      if (entry.kind === 'directory' && entry.name.toLowerCase() === target) {
+        return entry;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Reads "<root>/Result/.zeplao-index.json" if present; returns an empty index otherwise. */
+export async function readResultIndex(resultRoot) {
+  if (!resultRoot) return createEmptyResultIndex();
+  const resultDir = await findChildDirectory(resultRoot, COLLECTION_FOLDER_NAME);
+  if (!resultDir) return createEmptyResultIndex();
+  try {
+    const fileHandle = await resultDir.getFileHandle(RESULT_INDEX_FILE);
+    const file = await fileHandle.getFile();
+    return parseResultIndex(await file.text());
+  } catch {
+    return createEmptyResultIndex();
+  }
+}
+
+/** Writes "<root>/Result/.zeplao-index.json" (creates Result if needed). Best-effort atomic overwrite. */
+export async function writeResultIndex(resultRoot, indexData) {
+  if (!resultRoot) return false;
+  const resultDir = await ensureChildDirectory(resultRoot, COLLECTION_FOLDER_NAME);
+  const fileHandle = await resultDir.getFileHandle(RESULT_INDEX_FILE, { create: true });
+  let writable = null;
+  try {
+    writable = await fileHandle.createWritable();
+    await writable.write(new Blob([serializeResultIndex(indexData)], { type: 'application/json' }));
+    await writable.close();
+    return true;
+  } catch (error) {
+    await writable?.abort?.().catch(() => {});
+    throw error;
+  }
+}
+
+async function inspectProductSubfolders(containerDir) {
+  const summary = new Map();
+  if (!containerDir) return summary;
+  try {
+    for await (const productEntry of containerDir.values()) {
+      if (productEntry.kind !== 'directory') continue;
+      let imageCount = 0;
+      const fileNames = new Set();
+      const actualNames = new Map();
+      try {
+        for await (const fileEntry of productEntry.values()) {
+          if (fileEntry.kind === 'file' && !isSystemFile(fileEntry.name) && isSupportedImageName(fileEntry.name)) {
+            imageCount += 1;
+            const lower = fileEntry.name.toLowerCase();
+            fileNames.add(lower);
+            actualNames.set(lower, fileEntry.name);
+          }
+        }
+      } catch {
+        // Ignore unreadable subfolder; treat as 0 images.
+      }
+      summary.set(productEntry.name.toLowerCase(), {
+        folderName: productEntry.name,
+        imageCount,
+        fileNames,
+        actualNames,
+      });
+    }
+  } catch {
+    return summary;
+  }
+  return summary;
+}
+
 /**
- * Output: <chosen root>/Result/<source folder name>/*.jpg.
+ * Inspects multi-store output folders "<root>/Result/<store.folderCode>/<product>"
+ * for every store (using each store's custom root when configured, otherwise `defaultResultRoot`).
+ * Also reads `.zeplao-index.json` per unique root and detects legacy flat `Result/<product>` folders.
+ */
+export async function inspectStoreResultFolders(defaultResultRoot, stores = [], customRootsByStoreId = new Map()) {
+  const storeScanMap = new Map();
+  const rootHandles = new Set();
+  if (defaultResultRoot) rootHandles.add(defaultResultRoot);
+  for (const store of stores) {
+    const custom = customRootsByStoreId?.get?.(store.id);
+    if (custom) rootHandles.add(custom);
+  }
+
+  // Read index from each distinct root and merge (default root takes precedence for shared aiCache).
+  const indexByRoot = new Map();
+  const mergedIndex = createEmptyResultIndex();
+  for (const root of rootHandles) {
+    const idx = await readResultIndex(root);
+    indexByRoot.set(root, idx);
+    Object.assign(mergedIndex.aiCache, idx.aiCache);
+    for (const [storeKey, storeRecord] of Object.entries(idx.records ?? {})) {
+      mergedIndex.records[storeKey] = storeRecord;
+    }
+    if (idx.updatedAt && (!mergedIndex.updatedAt || idx.updatedAt > mergedIndex.updatedAt)) {
+      mergedIndex.updatedAt = idx.updatedAt;
+    }
+  }
+
+  for (const store of stores) {
+    const root = customRootsByStoreId?.get?.(store.id) || defaultResultRoot;
+    if (!root) {
+      storeScanMap.set(store.id, new Map());
+      continue;
+    }
+    const resultDir = await findChildDirectory(root, COLLECTION_FOLDER_NAME);
+    const storeDir = resultDir ? await findChildDirectory(resultDir, store.folderCode) : null;
+    const productMap = await inspectProductSubfolders(storeDir);
+    storeScanMap.set(store.id, productMap);
+  }
+
+  // Legacy flat Result/<product> scan (excluding store folder codes so they aren't double-counted).
+  const legacyResultMap = new Map();
+  if (defaultResultRoot) {
+    const storeCodes = new Set(stores.map((store) => store.folderCode.toLowerCase()));
+    const flat = await inspectResultFolder(defaultResultRoot);
+    for (const [key, entry] of flat) {
+      if (!storeCodes.has(key)) legacyResultMap.set(key, entry);
+    }
+  }
+
+  return { storeScanMap, legacyResultMap, indexData: mergedIndex, indexByRoot };
+}
+
+/** Reads a saved image File from "<root>/Result/[<storeFolderCode>/]<productFolderName>/<fileName>". */
+export async function readOutputImageFile(resultRoot, storeFolderCode, productFolderName, fileName) {
+  if (!resultRoot || !productFolderName || !fileName) return null;
+  const resultDir = await findChildDirectory(resultRoot, COLLECTION_FOLDER_NAME);
+  if (!resultDir) return null;
+  const container = storeFolderCode ? await findChildDirectory(resultDir, storeFolderCode) : resultDir;
+  if (!container) return null;
+  const productDir = await findChildDirectory(container, productFolderName);
+  if (!productDir) return null;
+  const fileHandle = await productDir.getFileHandle(fileName);
+  return fileHandle.getFile();
+}
+
+/**
+ * Safely renames a saved JPG file inside "<root>/Result/[<storeFolderCode>/]<productFolderName>/".
+ * Checks safe slug syntax, rejects collisions (case-insensitive), and uses copy+remove fallback if move() is unavailable.
+ */
+export async function renameOutputImageFile(resultRoot, storeFolderCode, productFolderName, oldFileName, newBaseName) {
+  if (!resultRoot) throw new FolderAccessError('not_found', 'Chưa chọn nơi lưu Result.');
+  const cleanBase = String(newBaseName ?? '').trim().replace(/\.jpg$/i, '');
+  const targetName = `${cleanBase}.jpg`;
+  if (!SAFE_FILE_NAME.test(targetName)) {
+    throw new FolderAccessError('write_failed', 'Tên file chỉ dùng chữ thường không dấu, số và dấu gạch ngang (ví dụ: may-khoan-mat-truoc).');
+  }
+
+  const resultDir = await findChildDirectory(resultRoot, COLLECTION_FOLDER_NAME);
+  const container = resultDir && storeFolderCode ? await findChildDirectory(resultDir, storeFolderCode) : resultDir;
+  const productDir = container ? await findChildDirectory(container, productFolderName) : null;
+  if (!productDir) {
+    throw new FolderAccessError('not_found', 'Không tìm thấy thư mục ảnh kết quả trên máy.');
+  }
+  if (oldFileName.toLowerCase() === targetName.toLowerCase()) {
+    return oldFileName;
+  }
+
+  if (await entryExists(productDir, targetName)) {
+    throw new FolderAccessError('rename_conflict', `File “${targetName}” đã tồn tại trong thư mục này.`);
+  }
+
+  const oldHandle = await productDir.getFileHandle(oldFileName);
+  if (typeof oldHandle.move === 'function') {
+    try {
+      await oldHandle.move(productDir, targetName);
+      return targetName;
+    } catch (error) {
+      if (error?.name !== 'NotSupportedError' && error?.name !== 'TypeError') {
+        throw error;
+      }
+    }
+  }
+
+  const file = await oldHandle.getFile();
+  const newHandle = await productDir.getFileHandle(targetName, { create: true });
+  let writable = null;
+  try {
+    writable = await newHandle.createWritable();
+    await writable.write(file);
+    await writable.close();
+  } catch (error) {
+    await writable?.abort?.().catch(() => {});
+    await productDir.removeEntry(targetName).catch(() => {});
+    throw error;
+  }
+  await productDir.removeEntry(oldFileName);
+  return targetName;
+}
+
+/**
+ * Output: <chosen root>/Result/[<storeFolderCode>/]<source folder name>/*.jpg.
  * Assign distinct product folders before workers start, even for equal names.
  * Directories are created only when the first output is actually written.
  */
-export function createResultCollection(rootHandle, products) {
+export function createResultCollection(rootHandle, products, { storeFolderCode = null } = {}) {
   let resultTask = null;
+  let storeTask = null;
   let resultFolderName = COLLECTION_FOLDER_NAME;
+  let actualStoreFolderName = storeFolderCode || null;
   const used = new Set();
   const sourceNames = new Set(products.map((product) => product.folderName.toLowerCase()));
   const writers = new Map();
@@ -544,20 +754,33 @@ export function createResultCollection(rootHandle, products) {
     used.add(folderName.toLowerCase());
     let actualFolderName = folderName;
     const writer = createNamedFolderWriter(null, { resolveDirectory: async () => {
-      // Share the creation task so parallel products cannot race to create Result.
+      // Share the creation task so parallel products cannot race to create Result or Result/<Store>.
       resultTask ??= ensureChildDirectory(rootHandle, COLLECTION_FOLDER_NAME).catch((error) => {
         resultTask = null;
         throw error;
       });
       const result = await resultTask;
       resultFolderName = result.name;
-      const directory = await ensureChildDirectory(result, folderName);
+      let container = result;
+      if (storeFolderCode) {
+        storeTask ??= ensureChildDirectory(result, storeFolderCode).catch((error) => {
+          storeTask = null;
+          throw error;
+        });
+        container = await storeTask;
+        actualStoreFolderName = container.name;
+      }
+      const directory = await ensureChildDirectory(container, folderName);
       actualFolderName = directory.name;
       return directory;
     } });
     writers.set(product.id, {
       write: (...args) => writer.write(...args),
-      get folderPath() { return `${rootHandle.name}/${resultFolderName}/${actualFolderName}`; },
+      get folderPath() {
+        return actualStoreFolderName
+          ? `${rootHandle.name}/${resultFolderName}/${actualStoreFolderName}/${actualFolderName}`
+          : `${rootHandle.name}/${resultFolderName}/${actualFolderName}`;
+      },
     });
   }
   return writers;

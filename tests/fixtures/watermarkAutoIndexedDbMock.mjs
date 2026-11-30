@@ -7,3 +7,11 @@ export async function clearLogo() {}
 export async function clearWatermarkOptions() {}
 export async function saveFolderNamingDraft(userId, value) { (globalThis.__folderNamingDrafts ??= new Map()).set(userId, value); }
 export async function loadFolderNamingDraft(userId) { return globalThis.__folderNamingDrafts?.get(userId) ?? null; }
+export async function saveStoreLogoCache(cacheKey, blob) { (globalThis.__storeLogoCache ??= new Map()).set(cacheKey, blob); }
+export async function loadStoreLogoCache(cacheKey) {
+  const cached = globalThis.__storeLogoCache?.get(cacheKey);
+  return cached ? { url: `blob:store-${cacheKey}`, name: cached.name || 'logo.png', blob: cached } : null;
+}
+export async function saveStoreResultRoot(storeId, handle) { (globalThis.__storeResultRoots ??= new Map()).set(storeId, handle); }
+export async function loadStoreResultRoot(storeId) { return globalThis.__storeResultRoots?.get(storeId) ?? null; }
+export async function clearStoreResultRoot(storeId) { globalThis.__storeResultRoots?.delete(storeId); }
