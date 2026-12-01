@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { slugifyFileName } from '../../../utils/aiImageNaming.js';
 
 function isTodayIso(iso) {
@@ -289,7 +289,12 @@ export default function SavedProductsInspector({
   onCopyMultiReport,
   onDownloadMultiCsv,
   onDownloadMultiJson,
+  onExportSavedRenameExcel,
+  onImportSavedRenameExcel,
+  batchRenameBusy = false,
+  batchRenameError = null,
 }) {
+  const renameFileInputRef = useRef(null);
   const [filterMode, setFilterMode] = useState(null);
   const [storeFilter, setStoreFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -434,6 +439,40 @@ export default function SavedProductsInspector({
             </div>
 
             <div className="wma-report-actions">
+              {typeof onExportSavedRenameExcel === 'function' && (
+                <button
+                  type="button"
+                  className="wm-btn-outline wm-btn-small"
+                  onClick={() => onExportSavedRenameExcel(filteredItems.length ? filteredItems : items)}
+                  disabled={locked || batchRenameBusy || !items.length}
+                >
+                  Xuất Excel đổi tên hàng loạt ({filteredItems.length || items.length})
+                </button>
+              )}
+              {typeof onImportSavedRenameExcel === 'function' && (
+                <>
+                  <button
+                    type="button"
+                    className="wm-btn-primary wm-btn-small"
+                    onClick={() => renameFileInputRef.current?.click()}
+                    disabled={locked || batchRenameBusy || !items.length}
+                  >
+                    {batchRenameBusy ? 'Đang đổi tên hàng loạt…' : 'Nhập Excel đổi tên hàng loạt'}
+                  </button>
+                  <input
+                    ref={renameFileInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    hidden
+                    aria-label="File Excel đổi tên ảnh đã lưu"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = '';
+                      if (file) onImportSavedRenameExcel(file);
+                    }}
+                  />
+                </>
+              )}
               <button type="button" className="wm-btn-outline wm-btn-small" onClick={() => onCopyMultiReport(filteredItems)} disabled={!filteredItems.length}>
                 Sao chép danh sách ({filteredItems.length})
               </button>
@@ -444,6 +483,7 @@ export default function SavedProductsInspector({
                 Tải JSON
               </button>
             </div>
+            {batchRenameError && <p className="wma-row-error" role="alert">{batchRenameError}</p>}
           </div>
 
           {productGroups.length === 0 ? (

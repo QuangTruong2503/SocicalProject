@@ -49,7 +49,12 @@ Trang `/tools/watermark/auto` hỗ trợ **Hồ sơ cửa hàng dùng chung cho 
   - Có thể tick chọn **nhiều cửa hàng cùng lúc** (VD: Cửa hàng C và D), bấm **Chỉ chọn phần còn thiếu** và giữ bật **Bỏ qua ảnh đã có sẵn trong cửa hàng** để chỉ xuất ảnh mới/thiếu mà không lặp lại.
 - **Kiểm tra sản phẩm mới lưu (Bước 4):**
   - Đọc trực tiếp ảnh đã đóng logo từ ổ đĩa (lazy-load), lọc theo **Vừa lưu lượt này / Chưa duyệt / Lưu hôm nay / Cần kiểm tra / Tất cả** và lọc theo từng cửa hàng.
-  - Nhóm theo sản phẩm với tab chuyển nhanh giữa các cửa hàng (`A | C | D`) để đối chiếu logo và tên file, hỗ trợ **Đổi tên file trực tiếp** (cập nhật cả file trên máy và `.zeplao-index.json`), **Chạy lại** từng ảnh, **Đánh dấu đã duyệt** và xuất báo cáo đa cửa hàng (Copy / CSV / JSON).
+  - Nhóm theo sản phẩm với tab chuyển nhanh giữa các cửa hàng (`A | C | D`) để đối chiếu logo và tên file, hỗ trợ **Đổi tên file trực tiếp** (cập nhật cả file trên máy và `.zeplao-index.json`), **Xuất / Nhập Excel đổi tên hàng loạt ảnh đã lưu** (hỗ trợ đổi chéo tên A ↔ B không xung đột), **Chạy lại** từng ảnh, **Đánh dấu đã duyệt** và xuất báo cáo đa cửa hàng (Copy / CSV / JSON).
+- **Quy trình gửi Agent đặt tên + Nhập Excel (Không dùng API AI):**
+  - Ở Bước 2 có thể chuyển **Nguồn đặt tên ảnh** sang **Gửi Agent + Nhập Excel (Không dùng API)** — không cần gọi hay tiêu tốn hạn mức API AI.
+  - **Xuất gói gửi Agent (.zip)** tạo sẵn 1 file nén gọn gồm `PROMPT_CHO_AGENT.md` (nhúng sẵn quy tắc đặt tên và danh sách tên đã dùng ở cửa hàng khác), `danh-sach-dat-ten.xlsx`, `manifest.json` và thư mục `anh-xem-truoc/` (ảnh thu nhỏ ≤ 512 px không dính logo). Hoặc dùng **Chỉ xuất Excel (.xlsx)** / **Sao chép Prompt gửi Agent**.
+  - Khi chọn nhiều cửa hàng, hỗ trợ cả **1 cột tên chung** (tự gắn tiền tố/hậu tố từng cửa hàng) lẫn **Tách cột riêng theo từng cửa hàng** (`Tên mới [<Mã cửa hàng>]`) để Agent đặt tên SEO khác nhau cho từng gian hàng trong cùng 1 file Excel.
+  - **Nhập kết quả linh hoạt:** nhận file `.xlsx`/`.xls`/`.csv` hoặc **Dán bảng trực tiếp từ chat Agent** (Markdown table, TSV, `ID: tên`), khớp bền vững qua nhiều phiên nhờ cột `Vân tay nguồn`, xem trước tên xuất theo từng cửa hàng và bấm **Bắt đầu xử lý** để đóng logo hoàn toàn trên máy.
 
 ### Áp dụng database
 

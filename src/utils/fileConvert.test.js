@@ -3,7 +3,18 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { deflateSync } from 'node:zlib';
 import { PDFDocument } from 'pdf-lib';
-import { describeRejections, fitFileBudget, formatBytes, moveItem, sniffFileKind } from './fileConvertChecks.js';
+import {
+  describeRejections,
+  FILE_RULES,
+  fitFileBudget,
+  formatBytes,
+  groupItemsByName,
+  makeUniqueNames,
+  moveItem,
+  resolveSinglePdfName,
+  sniffFileKind,
+  stripPageSuffix,
+} from './fileConvertChecks.js';
 import { buildImagesPdf, computeImagePageLayout, readJpegOrientation } from './imagesToPdf.js';
 import { extractPdfPages, mergePdfs } from './pdfEdit.js';
 import { formatPageRange, parsePageRange, togglePage } from './pdfPageRange.js';
@@ -289,4 +300,41 @@ test('broken, fake, empty and encrypted PDFs fail with readable messages', async
   await assert.rejects(mergePdfs([good, truncated]), /truncated\.pdf.*bị hỏng/);
   await assert.rejects(mergePdfs([good, encrypted]), /locked\.pdf.*mã hóa/);
   await assert.rejects(extractPdfPages(encrypted, [1]), /mã hóa/);
+});
+
+test('smart PDF naming strips trang-* suffixes, deduplicates and groups cleanly', () => {
+  assert.equal(stripPageSuffix('bao-gia-trang-01.png'), 'bao-gia');
+  assert.equal(stripPageSuffix('bao-gia_trang-2.jpg'), 'bao-gia');
+  assert.equal(stripPageSuffix('bao-gia trang-12.png'), 'bao-gia');
+  assert.equal(stripPageSuffix('HOA-DON-TRANG-05.PNG'), 'HOA-DON');
+  assert.equal(stripPageSuffix('hop-dong-trang-1-wm.png'), 'hop-dong-wm');
+  assert.equal(stripPageSuffix('trang-1.png'), 'trang-1');
+  assert.equal(stripPageSuffix('anh-san-pham.jpg'), 'anh-san-pham');
+
+  assert.deepEqual(
+    makeUniqueNames(['bao-gia', 'Bao-Gia', 'bao-gia-2', 'bao-gia'], 'pdf'),
+    ['bao-gia.pdf', 'Bao-Gia-2.pdf', 'bao-gia-2-2.pdf', 'bao-gia-3.pdf'],
+  );
+  assert.deepEqual(makeUniqueNames(['doc', 'doc']), ['doc', 'doc-2']);
+
+  const grouped = groupItemsByName(
+    [
+      { name: 'hop-dong-trang-01.png' },
+      { name: 'bao-gia-trang-01.png' },
+      { name: 'Hop-Dong-trang-02.png' },
+    ],
+    (item) => stripPageSuffix(item.name),
+  );
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].base, 'hop-dong');
+  assert.deepEqual(grouped[0].items.map((item) => item.name), ['hop-dong-trang-01.png', 'Hop-Dong-trang-02.png']);
+  assert.equal(grouped[1].base, 'bao-gia');
+  assert.deepEqual(grouped[1].items.map((item) => item.name), ['bao-gia-trang-01.png']);
+
+  assert.equal(resolveSinglePdfName(['bao-gia-trang-01.png']), 'bao-gia.pdf');
+  assert.equal(resolveSinglePdfName(['bao-gia-trang-01.png', 'bao-gia-trang-02.png']), 'bao-gia.pdf');
+  assert.equal(resolveSinglePdfName(['a-trang-1.png', 'b-trang-1.png']), 'anh-sang-pdf-2-trang.pdf');
+  assert.equal(resolveSinglePdfName(['bao-gia-trang-01.png'], { stripTrang: false }), 'bao-gia-trang-01.pdf');
+
+  assert.ok(FILE_RULES.pdfToImage.maxFiles > 1);
 });

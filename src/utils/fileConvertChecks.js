@@ -26,6 +26,14 @@ export const FILE_RULES = {
     maxFiles: 30,
     maxTotalSize: 300 * MB,
   },
+  pdfToImage: {
+    accept: { 'application/pdf': ['.pdf'] },
+    kinds: ['pdf'],
+    label: 'PDF',
+    maxFileSize: 100 * MB,
+    maxFiles: 30,
+    maxTotalSize: 300 * MB,
+  },
 };
 
 /**
@@ -143,6 +151,91 @@ export function fitFileBudget(files, existing, rules) {
 export function baseName(name) {
   const trimmed = String(name || '').replace(/\.[^./\\]+$/, '').replace(/[\\/:*?"<>|]+/g, '-').trim();
   return trimmed || 'tai-lieu';
+}
+
+/**
+ * Strips `trang-*` segments (e.g. `-trang-01`, `_trang-2`, ` trang-1a`) from a
+ * file's base name. Falls back to `baseName(name)` if nothing would remain.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export function stripPageSuffix(name) {
+  const base = baseName(name);
+  const cleaned = base
+    .replace(/(?:^|[-_\s]+)trang-[^-_\s./\\]+/gi, '')
+    .replace(/^[-_\s]+|[-_\s]+$/g, '')
+    .trim();
+  return cleaned || base;
+}
+
+/**
+ * Ensures every generated filename is unique (case-insensitive) by appending
+ * `-2`, `-3`, ... on collisions.
+ *
+ * @param {string[]} bases
+ * @param {string} [extension] without leading dot, e.g. `'pdf'`
+ * @returns {string[]}
+ */
+export function makeUniqueNames(bases, extension = '') {
+  const used = new Set();
+  const suffix = extension ? `.${extension}` : '';
+  return bases.map((raw) => {
+    const base = baseName(raw);
+    let candidate = base;
+    let counter = 2;
+    while (used.has(candidate.toLowerCase())) {
+      candidate = `${base}-${counter}`;
+      counter += 1;
+    }
+    used.add(candidate.toLowerCase());
+    return `${candidate}${suffix}`;
+  });
+}
+
+/**
+ * Groups items by a case-insensitive key derived from `getBase(item)`,
+ * preserving first-seen group order and item order within each group.
+ *
+ * @template T
+ * @param {T[]} items
+ * @param {(item: T) => string} getBase
+ * @returns {{ base: string, items: T[] }[]}
+ */
+export function groupItemsByName(items, getBase) {
+  const groups = [];
+  const byKey = new Map();
+  for (const item of items) {
+    const base = baseName(getBase(item));
+    const key = base.toLowerCase();
+    let group = byKey.get(key);
+    if (!group) {
+      group = { base, items: [] };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    group.items.push(item);
+  }
+  return groups;
+}
+
+/**
+ * Picks a sensible PDF filename when merging images into a single PDF.
+ * If all images share the same cleaned base name (e.g. `hop-dong-trang-1.png`,
+ * `hop-dong-trang-2.png`), uses that shared name (`hop-dong.pdf`).
+ *
+ * @param {string[]} names
+ * @param {{ stripTrang?: boolean }} [options]
+ * @returns {string}
+ */
+export function resolveSinglePdfName(names, { stripTrang = true } = {}) {
+  if (!names.length) return 'anh-sang-pdf.pdf';
+  const bases = names.map((name) => (stripTrang ? stripPageSuffix(name) : baseName(name)));
+  const firstKey = bases[0].toLowerCase();
+  if (bases.length === 1 || bases.every((base) => base.toLowerCase() === firstKey)) {
+    return `${bases[0]}.pdf`;
+  }
+  return `anh-sang-pdf-${names.length}-trang.pdf`;
 }
 
 let idCounter = 0;

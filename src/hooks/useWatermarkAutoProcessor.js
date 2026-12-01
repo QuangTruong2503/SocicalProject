@@ -28,9 +28,10 @@ import {
   writeResultIndex,
 } from '../utils/productFolderAccess.js';
 import { KEEP_ORIGINAL_SIZE, MAX_OUTPUT_DIMENSION } from '../utils/watermarkRender.js';
-import { normalizeProductName, outputBaseName, validateProductName } from '../utils/watermarkAutoNaming.js';
+import { fallbackBaseName, normalizeProductName, outputBaseName, validateProductName } from '../utils/watermarkAutoNaming.js';
 import { getOutputFolderName, prepareFolderNameChanges, validateFolderRenameConflicts } from '../utils/watermarkAutoFolderNames.js';
 import {
+  aiCacheKeyOf,
   buildStoreSeoPrompt,
   collectSavedInspectorItems,
   composeStoreFileBaseName,
@@ -43,6 +44,7 @@ import {
   renameIndexedSavedImage,
   setProductStoreVerified,
   sourceFingerprint,
+  storeFolderKeyOf,
 } from '../utils/watermarkAutoStores.js';
 import { supabase } from '../lib/supabase.js';
 
@@ -613,6 +615,98 @@ export function createAutoRunner(overrides = {}) {
     await flushIndexToRoots(new Set([root, resultRoot].filter(Boolean)));
     await syncResultStates();
     return { ok: true, fileName: nextFileName };
+  }
+
+  /**
+   * Batch renames already-saved files in Result/<Store>/<Product>/ from a validated Excel plan.
+   * Uses a two-phase temp hop inside each folder so swapped names (a <-> b) never collide.
+   */
+  async function batchRenameSavedFiles(changes = []) {
+    if (isLocked() || picking || granting || renaming || disposed) {
+      throw new Error('Đang có thao tác khác. Hãy đợi hoặc dừng lượt chạy trước khi đổi tên hàng loạt.');
+    }
+    if (!changes.length) return { renamed: 0 };
+
+    const rootsToFlush = new Set();
+    for (const change of changes) {
+      const root = getResultRootForStore(change.item.storeId);
+      if (!root) throw new Error(`Chưa có quyền truy cập nơi lưu Result của cửa hàng “${change.item.storeName}”.`);
+      let perm = await deps.getWritePermission(root);
+      if (perm === 'prompt') perm = await deps.requestWritePermission(root);
+      if (perm !== 'granted') {
+        throw new Error(`Cần cấp quyền ghi vào nơi lưu Result của cửa hàng “${change.item.storeName}” để đổi tên hàng loạt.`);
+      }
+      rootsToFlush.add(root);
+    }
+    if (resultRoot) rootsToFlush.add(resultRoot);
+
+    renaming = true;
+    emitNow();
+    try {
+      const byFolder = new Map();
+      for (const change of changes) {
+        const key = `${change.item.storeId}::${change.item.productFolderName.toLowerCase()}`;
+        const list = byFolder.get(key) ?? [];
+        list.push(change);
+        byFolder.set(key, list);
+      }
+
+      const nowIso = new Date(deps.now()).toISOString();
+      let renamed = 0;
+
+      for (const group of byFolder.values()) {
+        const sample = group[0].item;
+        const root = getResultRootForStore(sample.storeId);
+        const currentNames = new Map(group.map((c) => [c.item.id, c.item.outputName]));
+        const sourceSet = new Set(group.map((c) => c.item.outputName.toLowerCase()));
+        const targetSet = new Set(group.map((c) => c.targetFileName.toLowerCase()));
+
+        // Phase 1: move any source file whose name is targeted by another rename in this folder to a temp slug.
+        let hopSeq = 0;
+        for (const change of group) {
+          const srcLower = change.item.outputName.toLowerCase();
+          if (targetSet.has(srcLower) && sourceSet.has(srcLower)) {
+            hopSeq += 1;
+            const tempBase = `wma-tmp-${deps.now()}-${hopSeq}`;
+            const tempName = await deps.renameOutputImageFile(
+              root,
+              sample.storeFolderCode,
+              sample.productFolderName,
+              currentNames.get(change.item.id),
+              tempBase,
+            );
+            currentNames.set(change.item.id, tempName);
+          }
+        }
+
+        // Phase 2: move every file to its final target name and update .zeplao-index.json.
+        for (const change of group) {
+          const finalName = await deps.renameOutputImageFile(
+            root,
+            sample.storeFolderCode,
+            sample.productFolderName,
+            currentNames.get(change.item.id),
+            change.newBaseName,
+          );
+          renameIndexedSavedImage(indexData, {
+            storeFolderCode: sample.storeFolderCode,
+            productFolderName: sample.productFolderName,
+            fingerprint: change.item.sourceFingerprint,
+            oldOutputName: change.item.outputName,
+            newOutputName: finalName,
+            now: nowIso,
+          });
+          renamed += 1;
+        }
+      }
+
+      await flushIndexToRoots(rootsToFlush);
+      await syncResultStates();
+      return { renamed };
+    } finally {
+      renaming = false;
+      emitNow();
+    }
   }
 
   async function addScanned(scan, { permission }) {
@@ -1251,9 +1345,21 @@ export function createAutoRunner(overrides = {}) {
       return;
     }
 
-    // 2. AI names for the images without one from earlier in this run
+    // 2. AI names or external Excel/Agent names for images without one yet
     const unnamed = prepared.filter((item) => !images.get(item.id).suggestion);
-    if (unnamed.length) {
+    if (unnamed.length && config.namingSource === 'excel') {
+      const sharedMap = config.externalNames?.shared;
+      for (const item of unnamed) {
+        const img = images.get(item.id);
+        const fp = sourceFingerprint(img);
+        const imported = sharedMap?.get(aiCacheKeyOf(product.name, fp));
+        if (imported) {
+          setImage(item.id, { suggestion: { name: imported, needsReview: false, fromExcel: true, aiRunId: null } });
+        } else {
+          setImage(item.id, { suggestion: { name: fallbackBaseName(product.name, img.position), needsReview: true, fromExcel: true, aiRunId: null } });
+        }
+      }
+    } else if (unnamed.length) {
       const payload = [];
       for (const item of unnamed) {
         setImage(item.id, { status: 'naming' });
@@ -1467,11 +1573,47 @@ export function createAutoRunner(overrides = {}) {
       return;
     }
 
-    // 2. Smart AI reuse or fresh SEO naming
+    // 2. Smart AI reuse, external Excel/Agent naming (0 API), or fresh SEO naming
     const needsAi = [];
+    const nowIsoExcel = new Date(deps.now()).toISOString();
+    const sKey = storeFolderKeyOf(storeRun.store.folderCode);
     for (const entry of prepared) {
       const current = storeRun.items.get(entry.key);
       if (current.suggestion) continue;
+
+      if (target.config.namingSource === 'excel') {
+        const cacheKey = aiCacheKeyOf(product.name, current.fingerprint);
+        const perStoreName = target.externalNames?.byStore?.get(sKey)?.get(cacheKey);
+        const sharedName = target.externalNames?.shared?.get(cacheKey);
+        if (perStoreName) {
+          setStoreItem(storeRun, entry.key, {
+            suggestion: { name: perStoreName, needsReview: false, reusedAi: false, fromExcel: true, exactBaseName: true, aiRunId: null },
+          });
+        } else if (sharedName) {
+          setStoreItem(storeRun, entry.key, {
+            suggestion: { name: sharedName, needsReview: false, reusedAi: false, fromExcel: true, exactBaseName: false, aiRunId: null },
+          });
+          putCachedAiSuggestion(indexData, {
+            productName: product.name,
+            fingerprint: current.fingerprint,
+            sourceName: current.sourceName,
+            suggestedName: sharedName,
+            needsReview: false,
+            now: nowIsoExcel,
+          });
+          dirtyRoots.add(storeRun.resultRoot);
+          if (resultRoot) dirtyRoots.add(resultRoot);
+        } else {
+          const cached = storeRun.store.namingMode === 'reuse' ? getCachedAiSuggestion(indexData, product.name, current.fingerprint) : null;
+          setStoreItem(storeRun, entry.key, {
+            suggestion: cached
+              ? { name: cached.name, needsReview: cached.needsReview, reusedAi: true, fromExcel: false, exactBaseName: false, aiRunId: null }
+              : { name: fallbackBaseName(product.name, current.position), needsReview: true, reusedAi: false, fromExcel: true, exactBaseName: false, aiRunId: null },
+          });
+        }
+        continue;
+      }
+
       if (storeRun.store.namingMode === 'reuse') {
         const cached = getCachedAiSuggestion(indexData, product.name, current.fingerprint);
         if (cached) {
@@ -1615,12 +1757,14 @@ export function createAutoRunner(overrides = {}) {
       setStoreItem(storeRun, entry.key, { status: 'writing' });
       segment.write.attempted += 1;
       try {
-        const baseName = composeStoreFileBaseName({
-          suggestedName: current.suggestion.name,
-          productName: product.name,
-          position: current.position,
-          store: storeRun.store,
-        });
+        const baseName = current.suggestion.exactBaseName
+          ? outputBaseName(current.suggestion.name, product.name, current.position)
+          : composeStoreFileBaseName({
+            suggestedName: current.suggestion.name,
+            productName: product.name,
+            position: current.position,
+            store: storeRun.store,
+          });
         const name = await writer.write(baseName, output, { preferredName: current.outputName });
         segment.write.written += 1;
         if (current.suggestion.aiRunId) {
@@ -1942,7 +2086,8 @@ export function createAutoRunner(overrides = {}) {
     }
     emitNow();
     if (missing.length) return { ok: false, reason: 'permission', products: missing };
-    if (!(await deps.checkSession())) return { ok: false, reason: 'auth' };
+    const namingSource = config?.namingSource === 'excel' ? 'excel' : 'api';
+    if (namingSource !== 'excel' && !(await deps.checkSession())) return { ok: false, reason: 'auth' };
     if (isLocked() || disposed) return { ok: false, reason: 'busy' };
 
     for (const product of ready) {
@@ -2025,8 +2170,10 @@ export function createAutoRunner(overrides = {}) {
         config: Object.freeze({
           outputSize: storeRuns[0]?.outputSize || '800x600',
           onlyMissingImages,
+          namingSource,
           storeNames: storeRuns.map((sr) => sr.store.name),
         }),
+        externalNames: config?.externalNames ?? null,
         productIds: ready.map((product) => product.id),
         storeRuns,
         activeStoreIndex: 0,
@@ -2147,9 +2294,11 @@ export function createAutoRunner(overrides = {}) {
     setTargetStoreIds,
     selectMissingForStores,
     getResultRootForStore,
+    getIndexData: () => indexData,
     readSavedImageFile,
     markProductStoreVerified,
     renameSavedFile,
+    batchRenameSavedFiles,
     addProductFolder,
     addDroppedFolders,
     addParentFolder,

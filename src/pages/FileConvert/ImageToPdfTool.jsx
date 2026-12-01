@@ -1,16 +1,33 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FiDownload, FiFileText, FiTrash2 } from 'react-icons/fi';
-import { assertFileKind, FILE_RULES, fitFileBudget, formatBytes, moveItem, nextFileId } from '../../utils/fileConvertChecks.js';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { FiArchive, FiDownload, FiFileText, FiTrash2 } from 'react-icons/fi';
+import {
+  assertFileKind,
+  baseName,
+  FILE_RULES,
+  fitFileBudget,
+  formatBytes,
+  groupItemsByName,
+  makeUniqueNames,
+  moveItem,
+  nextFileId,
+  resolveSinglePdfName,
+  stripPageSuffix,
+} from '../../utils/fileConvertChecks.js';
 import { buildImagesPdf, computeImagePageLayout, createImagePreview, prepareImageForPdf } from '../../utils/imagesToPdf.js';
 import { createSerialQueue } from '../../utils/pdfRender.js';
 import FileDropzone from './FileDropzone.jsx';
 import SortableFileList from './SortableFileList.jsx';
 import TaskStatus from './TaskStatus.jsx';
 import { BlockedReason, ChoiceGroup, ResultBox } from './ToolParts.jsx';
-import { useConvertTask, useResultFiles } from './useConvertTask.js';
+import { downloadBlob, useConvertTask, useResultFiles } from './useConvertTask.js';
 import styles from './FileConvert.module.css';
 
 const RULES = FILE_RULES.image;
+const OUTPUT_MODES = [
+  { value: 'single', label: 'Gộp 1 PDF' },
+  { value: 'separate', label: 'Riêng từng ảnh' },
+  { value: 'group', label: 'Gộp theo nhóm' },
+];
 const PAGE_SIZES = [
   { value: 'a4', label: 'A4' },
   { value: 'image', label: 'Theo kích thước ảnh' },
@@ -35,10 +52,18 @@ function describePage(image, options) {
 
 export default function ImageToPdfTool() {
   const task = useConvertTask();
+  const stripTrangId = useId();
   const [items, setItems] = useState([]);
   const [rejections, setRejections] = useState([]);
-  const [options, setOptions] = useState({ pageSize: 'a4', orientation: 'auto', marginMm: 10 });
+  const [options, setOptions] = useState({
+    outputMode: 'single',
+    stripTrang: true,
+    pageSize: 'a4',
+    orientation: 'auto',
+    marginMm: 10,
+  });
   const [results, setResults] = useResultFiles();
+  const [zipping, setZipping] = useState(false);
   const [queue] = useState(createSerialQueue);
   const thumbUrlsRef = useRef(new Map());
 
@@ -108,26 +133,111 @@ export default function ImageToPdfTool() {
     clearOutput();
   }
 
-  const listItems = useMemo(() => items.map((item) => ({
-    ...item,
-    meta: item.status === 'ready' ? `${item.width}×${item.height} px → ${describePage(item, options)}` : '',
-  })), [items, options]);
+  const plannedPdfs = useMemo(() => {
+    if (!items.length) return [];
+    const getBase = (item) => (options.stripTrang ? stripPageSuffix(item.name) : baseName(item.name));
+
+    if (options.outputMode === 'separate') {
+      const names = makeUniqueNames(items.map(getBase), 'pdf');
+      return items.map((item, index) => ({ name: names[index], items: [item] }));
+    }
+
+    if (options.outputMode === 'group') {
+      const groups = groupItemsByName(items, getBase);
+      const names = makeUniqueNames(groups.map((group) => group.base), 'pdf');
+      return groups.map((group, index) => ({ name: names[index], items: group.items }));
+    }
+
+    return [{ name: resolveSinglePdfName(items.map((item) => item.name), { stripTrang: options.stripTrang }), items }];
+  }, [items, options.outputMode, options.stripTrang]);
+
+  const itemTargetPdf = useMemo(() => {
+    const map = new Map();
+    plannedPdfs.forEach((plan) => {
+      plan.items.forEach((item) => map.set(item.id, plan.name));
+    });
+    return map;
+  }, [plannedPdfs]);
+
+  const listItems = useMemo(() => items.map((item) => {
+    if (item.status !== 'ready') return { ...item, meta: '' };
+    const sizeInfo = `${item.width}×${item.height} px → ${describePage(item, options)}`;
+    const targetName = itemTargetPdf.get(item.id);
+    const showTarget = options.outputMode !== 'single' || items.length === 1;
+    return {
+      ...item,
+      meta: showTarget && targetName ? `${sizeInfo} · Xuất: ${targetName}` : sizeInfo,
+    };
+  }), [items, options, itemTargetPdf]);
 
   const loading = items.some((item) => item.status === 'loading');
   const failed = items.filter((item) => item.status === 'error').length;
   const blocked = !items.length ? 'Thêm ít nhất một ảnh.' : loading ? 'Đang kiểm tra ảnh…' : failed ? `Xóa ${failed} ảnh bị lỗi trước khi tạo PDF.` : '';
-  const result = results[0];
+  const totalResultSize = results.reduce((sum, item) => sum + item.blob.size, 0);
+  const totalResultPages = results.reduce((sum, item) => sum + (item.pageCount || 0), 0);
 
   async function exportPdf() {
-    const snapshot = items;
-    const name = snapshot.length === 1 ? `${snapshot[0].name.replace(/\.[^.]+$/, '')}.pdf` : `anh-sang-pdf-${snapshot.length}-trang.pdf`;
-    const blob = await task.run('Đang tạo PDF…', ({ signal, progress }) => buildImagesPdf(
-      snapshot.map((item) => ({ name: item.name, load: () => prepareImageForPdf(item.file) })),
-      options,
-      { onProgress: progress, signal },
-    ));
-    if (blob) setResults([{ blob, name, pageCount: snapshot.length }]);
+    const plan = plannedPdfs;
+    const totalImages = items.length;
+    const label = plan.length > 1 ? `Đang tạo ${plan.length} file PDF…` : 'Đang tạo PDF…';
+
+    const created = await task.run(label, async ({ signal, progress }) => {
+      const output = [];
+      let processed = 0;
+
+      for (const entry of plan) {
+        signal?.throwIfAborted();
+        const blob = await buildImagesPdf(
+          entry.items.map((item) => ({ name: item.name, load: () => prepareImageForPdf(item.file) })),
+          options,
+          {
+            signal,
+            onProgress: (done) => progress(processed + done, totalImages),
+          },
+        );
+        processed += entry.items.length;
+        output.push({ blob, name: entry.name, pageCount: entry.items.length });
+      }
+      return output;
+    });
+
+    if (created) setResults(created);
   }
+
+  async function downloadZip() {
+    if (zipping || results.length < 2) return;
+    setZipping(true);
+    try {
+      const { default: JSZip } = await import('jszip');
+      const zip = new JSZip();
+      results.forEach((item) => zip.file(item.name, item.blob));
+      const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+      downloadBlob(blob, `anh-sang-pdf-${results.length}-file.zip`);
+    } catch (error) {
+      console.warn(error);
+      setRejections([`Không tạo được file ZIP: ${error.message}. Hãy tải từng file PDF.`]);
+    } finally {
+      setZipping(false);
+    }
+  }
+
+  const outputModeHint = {
+    single: plannedPdfs[0]
+      ? `Tất cả ảnh ghép thành 1 file: ${plannedPdfs[0].name}`
+      : 'Ghép tất cả ảnh theo thứ tự thành 1 file PDF duy nhất.',
+    separate: items.length > 1
+      ? `Sẽ tạo ${plannedPdfs.length} file PDF riêng (tải lẻ hoặc tải 1 file .zip).`
+      : 'Mỗi ảnh xuất thành một file PDF 1 trang riêng biệt.',
+    group: items.length > 1
+      ? `Tự động gom ảnh cùng tên gốc (sau khi bỏ trang-*) thành ${plannedPdfs.length} file PDF.`
+      : 'Ảnh cùng tên gốc (ví dụ A-trang-1, A-trang-2) sẽ tự động gộp thành A.pdf.',
+  }[options.outputMode];
+
+  const actionLabel = !items.length
+    ? 'Tạo PDF'
+    : plannedPdfs.length > 1
+      ? `Tạo ${plannedPdfs.length} file PDF`
+      : `Tạo PDF (${items.length} trang)`;
 
   return (
     <div className={styles.toolLayout}>
@@ -144,7 +254,12 @@ export default function ImageToPdfTool() {
         {items.length > 0 && (
           <>
             <div className={styles.listToolbar}>
-              <span>{items.length} ảnh · {formatBytes(items.reduce((sum, item) => sum + item.size, 0))}</span>
+              <span>
+                {items.length} ảnh
+                {plannedPdfs.length > 1 ? ` → ${plannedPdfs.length} PDF` : ''}
+                {' · '}
+                {formatBytes(items.reduce((sum, item) => sum + item.size, 0))}
+              </span>
               <span className={styles.listToolbarActions}>
                 <button
                   type="button"
@@ -159,7 +274,13 @@ export default function ImageToPdfTool() {
                 </button>
               </span>
             </div>
-            <p className={styles.fieldHint}>Mỗi ảnh là một trang, theo thứ tự trong danh sách. Kéo thả hoặc dùng nút mũi tên để đổi thứ tự.</p>
+            <p className={styles.fieldHint}>
+              {options.outputMode === 'separate'
+                ? 'Mỗi ảnh sẽ xuất thành một file PDF riêng theo tên ảnh.'
+                : options.outputMode === 'group'
+                  ? 'Ảnh cùng tên gốc sẽ tự động gộp vào cùng một file PDF theo thứ tự danh sách.'
+                  : 'Mỗi ảnh là một trang, theo thứ tự trong danh sách. Kéo thả hoặc dùng nút mũi tên để đổi thứ tự.'}
+            </p>
             <SortableFileList
               items={listItems}
               label="Ảnh sẽ đưa vào PDF"
@@ -173,6 +294,27 @@ export default function ImageToPdfTool() {
       </div>
 
       <aside className={styles.toolSide} aria-label="Tùy chọn ảnh sang PDF">
+        <ChoiceGroup
+          legend="Cách tạo PDF"
+          value={options.outputMode}
+          options={OUTPUT_MODES}
+          disabled={task.busy}
+          hint={outputModeHint}
+          onChange={(value) => changeOption('outputMode', value)}
+        />
+        <label className={styles.checkboxRow} htmlFor={stripTrangId}>
+          <input
+            id={stripTrangId}
+            type="checkbox"
+            checked={options.stripTrang}
+            disabled={task.busy}
+            onChange={(event) => changeOption('stripTrang', event.target.checked)}
+          />
+          <span>
+            <strong>Tự động bỏ <code>trang-*</code> trong tên file</strong>
+            <small>Ví dụ: <code>bao-gia-trang-01.png</code> → <code>bao-gia.pdf</code></small>
+          </span>
+        </label>
         <ChoiceGroup legend="Khổ trang" value={options.pageSize} options={PAGE_SIZES} disabled={task.busy} onChange={(value) => changeOption('pageSize', value)} />
         <ChoiceGroup
           legend="Hướng trang"
@@ -184,22 +326,54 @@ export default function ImageToPdfTool() {
         />
         <ChoiceGroup legend="Lề trang" value={options.marginMm} options={MARGINS} disabled={task.busy} onChange={(value) => changeOption('marginMm', value)} />
 
-        {!result && (
+        {!results.length && (
           <>
             <button type="button" className={styles.primary} disabled={Boolean(blocked) || task.busy} onClick={exportPdf}>
-              <FiFileText aria-hidden="true" /> Tạo PDF{items.length ? ` (${items.length} trang)` : ''}
+              <FiFileText aria-hidden="true" /> {actionLabel}
             </button>
             <BlockedReason>{task.busy ? '' : blocked}</BlockedReason>
           </>
         )}
         <TaskStatus task={task} messages={rejections} />
 
-        {result && (
-          <ResultBox title="Đã tạo PDF" detail={`${result.name} · ${result.pageCount} trang · ${formatBytes(result.blob.size)}`} onRestart={restart}>
-            <a className={styles.primary} href={result.url} download={result.name}>
+        {results.length === 1 && (
+          <ResultBox
+            title="Đã tạo PDF"
+            detail={`${results[0].name} · ${results[0].pageCount} trang · ${formatBytes(results[0].blob.size)}`}
+            onRestart={restart}
+          >
+            <a className={styles.primary} href={results[0].url} download={results[0].name}>
               <FiDownload aria-hidden="true" /> Tải PDF
             </a>
           </ResultBox>
+        )}
+
+        {results.length > 1 && (
+          <>
+            <ResultBox
+              title={`Đã tạo ${results.length} file PDF`}
+              detail={`${totalResultPages} trang · Tổng ${formatBytes(totalResultSize)}`}
+              onRestart={restart}
+              restartDisabled={zipping}
+            >
+              <button type="button" className={styles.primary} disabled={zipping} onClick={downloadZip}>
+                <FiArchive aria-hidden="true" /> {zipping ? 'Đang nén…' : 'Tải tất cả (.zip)'}
+              </button>
+            </ResultBox>
+            <ul className={styles.outputList} aria-label="File PDF đã tạo">
+              {results.map((item) => (
+                <li key={item.name}>
+                  <span className={styles.fileInfo}>
+                    <strong title={item.name}>{item.name}</strong>
+                    <span className={styles.fileMeta}>{item.pageCount} trang · {formatBytes(item.blob.size)}</span>
+                  </span>
+                  <a className={styles.iconButton} href={item.url} download={item.name} aria-label={`Tải ${item.name}`} title="Tải PDF">
+                    <FiDownload aria-hidden="true" />
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </aside>
     </div>

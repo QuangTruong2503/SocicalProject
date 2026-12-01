@@ -1011,3 +1011,55 @@ test('admin sees store CRUD controls and can create a new team store profile', a
   assert.equal(globalThis.__watermarkStores[0].watermark_options.opacity, 85);
   assert.equal(globalThis.__watermarkStores[0].watermark_options.logoPosition, 'bottom-right');
 });
+
+test('Agent/Excel mode runs with 0 API calls (even without AI permission) and supports batch Excel rename of saved files', async () => {
+  // Deny AI API access to prove Agent/Excel mode works 100% locally without API quota!
+  globalThis.__aiAccessRpc = () => ({ data: [], error: null });
+  globalThis.__watermarkStores = [
+    {
+      id: 'st-a', name: 'Cửa hàng A', folder_code: 'CuaHangA', color: '#2563EB',
+      logo_path: 'blob:logo-a', logo_name: 'a.png',
+      watermark_options: { size: 50, opacity: 70, margin: 2, tiled: false, logoPosition: 'bottom-right' },
+      output_size: '800x600', naming_mode: 'reuse', name_prefix: '', name_suffix: 'cha', custom_prompt: '', is_active: true, sort_order: 1,
+    },
+    {
+      id: 'st-c', name: 'Cửa hàng C', folder_code: 'CuaHangC', color: '#059669',
+      logo_path: 'blob:logo-c', logo_name: 'c.png',
+      watermark_options: { size: 55, opacity: 75, margin: 2, tiled: false, logoPosition: 'top-left' },
+      output_size: '800x600', naming_mode: 'reuse', name_prefix: 'chc', name_suffix: '', custom_prompt: '', is_active: true, sort_order: 2,
+    },
+  ];
+  const parent = makeTree('SanPham', { 'Bép P80': imagesSpec(2) });
+  picks.push(parent);
+  await render();
+
+  await click(button('Chọn thư mục cha'));
+  await waitFor(() => /2 ảnh đã chọn/.test(text()), 'products loaded');
+
+  // Tick both Store A and Store C.
+  const storeBoxes = [...document.querySelectorAll('.wma-store-check input[type="checkbox"]')];
+  await click(storeBoxes[1]);
+
+  // Switch to Agent + Excel mode (no API required!).
+  await click(button('Gửi Agent + Nhập Excel'));
+  await click(button('Dán bảng từ chat Agent'));
+  const pasteArea = document.querySelector('textarea[aria-label="Nội dung tên ảnh dán từ Agent"]');
+  await edit(pasteArea, '| ID ảnh | Tên ảnh mới |\n| --- | --- |\n| p1-1 | bep-p80-truoc |\n| p1-2 | bep-p80-tem |');
+  await click(button('Áp dụng nội dung dán'));
+  await waitFor(() => /Đã nạp tên cho 2\/2 ảnh đang chọn/.test(text()), 'agent names imported');
+
+  assert.equal(button('Bắt đầu xử lý').disabled, false);
+  await click(button('Bắt đầu xử lý'));
+  await waitFor(() => /Hoàn tất\./.test(document.querySelector('.wma-summary')?.textContent || ''), 'zero-API batch finished');
+  assert.equal(fetchCalls.length, 0);
+
+  const resDir = parent.file('Result').handle;
+  assert.deepEqual([...resDir.file('CuaHangA').handle.file('Bép P80').handle.children.keys()].sort(), [
+    'bep-p80-tem-cha.jpg',
+    'bep-p80-truoc-cha.jpg',
+  ]);
+  assert.deepEqual([...resDir.file('CuaHangC').handle.file('Bép P80').handle.children.keys()].sort(), [
+    'chc-bep-p80-tem.jpg',
+    'chc-bep-p80-truoc.jpg',
+  ]);
+});

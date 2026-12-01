@@ -564,6 +564,33 @@
 .wma-page .wma-inline-position { display: grid; gap: 10px; }
 .wma-page .wma-inline-position-body { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
 .wma-page .wma-inline-position-margin { flex: 1 1 200px; min-width: 0; }
+
+/* Agent Naming Pack & Batch Excel Import */
+.wma-page .wma-agent-panel { display: grid; gap: 10px; }
+.wma-page .wma-agent-mode-bar { display: grid; gap: 6px; }
+.wma-page .wma-agent-box {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--wm-border);
+  border-radius: var(--wm-radius-sm);
+  background: var(--wm-bg-soft);
+}
+.wma-page .wma-agent-step { display: grid; gap: 6px; }
+.wma-page .wma-agent-step-label { color: var(--wm-text); font-weight: 600; font-size: 0.86rem; }
+.wma-page .wma-agent-paste { display: grid; gap: 8px; }
+.wma-page .wma-agent-summary {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--wm-border);
+  border-radius: var(--wm-radius-sm);
+  background: var(--wm-card);
+}
+.wma-page .wma-agent-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wma-page .wma-agent-warning { display: grid; gap: 6px; }
+.wma-page .wma-agent-preview-table { max-height: 280px; }
+.wma-page .wma-agent-preview-table code { font-size: 0.8rem; font-family: var(--font-mono); }
 .wma-page .wma-store-logo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 200px; }
 
 /* Store Progress Matrix & Config Store Mode */

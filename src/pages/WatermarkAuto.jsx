@@ -11,6 +11,7 @@ import FolderNamingDialog from '../components/watermark/auto/FolderNamingDialog.
 import AutoProcessingProgress from '../components/watermark/auto/AutoProcessingProgress.jsx';
 import StoreManagerPanel from '../components/watermark/auto/StoreManagerPanel.jsx';
 import SavedProductsInspector from '../components/watermark/auto/SavedProductsInspector.jsx';
+import AgentNamingPanel from '../components/watermark/auto/AgentNamingPanel.jsx';
 import { useAuth } from '../hooks/useAuth.js';
 import { useAiNamingAccess } from '../hooks/useAiNamingAccess.js';
 import { useWatermarkAutoProcessor } from '../hooks/useWatermarkAutoProcessor.js';
@@ -45,6 +46,11 @@ import {
   multiStoreItemsToCsvRows,
   multiStoreItemsToText,
 } from '../utils/watermarkAutoStores.js';
+import {
+  prepareSavedBatchRenames,
+  resolveImportedImageNames,
+} from '../utils/watermarkAutoAgentNaming.js';
+import { createThumbnailBlob } from '../utils/imageThumbnail.js';
 import {
   deleteWatermarkStore,
   listWatermarkStores,
@@ -167,6 +173,17 @@ export default function WatermarkAuto() {
   const [onlyMissingImages, setOnlyMissingImages] = useState(true);
   const [customRoots, setCustomRoots] = useState(() => new Map());
   const storeLogoUrlsRef = useRef(new Map());
+
+  // External Agent / Excel naming mode (0 API calls) & Saved batch Excel rename
+  const [namingSource, setNamingSource] = useState('api');
+  const [importedRows, setImportedRows] = useState(null);
+  const [importedSourceLabel, setImportedSourceLabel] = useState('');
+  const [allowFallbackForMissing, setAllowFallbackForMissing] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [agentZipProgress, setAgentZipProgress] = useState(null);
+  const [agentError, setAgentError] = useState(null);
+  const [savedBatchBusy, setSavedBatchBusy] = useState(false);
+  const [savedBatchError, setSavedBatchError] = useState(null);
 
   // Fixed when a run starts, so its events stay with that account.
   const runContextRef = useRef(null);
@@ -455,6 +472,22 @@ export default function WatermarkAuto() {
 
   const accessCopy = aiAccess.status === 'allowed' ? null : describeAiNamingAccess(aiAccess.status, aiAccess.error);
 
+  const importedResult = useMemo(() => {
+    if (!importedRows) return null;
+    try {
+      return {
+        ...resolveImportedImageNames({
+          rows: importedRows,
+          products,
+          stores: useStoreMode ? selectedStores : [],
+        }),
+        sourceLabel: importedSourceLabel,
+      };
+    } catch {
+      return null;
+    }
+  }, [importedRows, importedSourceLabel, products, useStoreMode, selectedStores]);
+
   const storesMissingLogo = useStoreMode ? selectedStores.filter((store) => !store.logoUrl && !store.logoPath) : [];
   const storesMissingRoot = useStoreMode
     ? selectedStores.filter((store) => !customRoots.get(store.id) && !resultRootName)
@@ -476,13 +509,23 @@ export default function WatermarkAuto() {
     if (!logoState.ready) blockers.push('Chọn logo (bắt buộc với watermark tự động).');
   }
   if (missingPermission.length) blockers.push(`Cần cấp quyền ghi cho: ${missingPermission.map((product) => product.name).join(', ')}.`);
-  if (aiAccess.status === 'loading') blockers.push('Đang kiểm tra quyền Đặt tên AI…');
-  else if (aiAccess.status !== 'allowed') blockers.push(accessCopy?.message || 'Tài khoản chưa được dùng Đặt tên AI.');
-  else if (!selectedModel) blockers.push('Chưa có model AI được cấp quyền.');
-  if (prompt.length > IMAGE_NAME_LIMITS.maxPromptLength) blockers.push(`Prompt tối đa ${IMAGE_NAME_LIMITS.maxPromptLength} ký tự.`);
+
+  if (namingSource === 'excel') {
+    if (!importedResult || importedResult.matchedCount === 0) {
+      blockers.push('Nhập file Excel tên ảnh (hoặc dán kết quả từ Agent) trước khi bắt đầu.');
+    } else if (importedResult.missingEntries.length > 0 && !allowFallbackForMissing) {
+      blockers.push(`Còn ${importedResult.missingEntries.length} ảnh đang chọn chưa có tên trong Excel (hãy bổ sung hoặc bật dùng tên dự phòng).`);
+    }
+  } else {
+    if (aiAccess.status === 'loading') blockers.push('Đang kiểm tra quyền Đặt tên AI…');
+    else if (aiAccess.status !== 'allowed') blockers.push(accessCopy?.message || 'Tài khoản chưa được dùng Đặt tên AI.');
+    else if (!selectedModel) blockers.push('Chưa có model AI được cấp quyền.');
+    if (prompt.length > IMAGE_NAME_LIMITS.maxPromptLength) blockers.push(`Prompt tối đa ${IMAGE_NAME_LIMITS.maxPromptLength} ký tự.`);
+  }
+
   if (!engine || !optionsHydrated) blockers.push('Đang chuẩn bị bộ xử lý ảnh…');
   if (folderNamingBusy && !folderNamingOpen) blockers.push('Đang xử lý bản nháp tên folder. Mở hộp thoại để xem tiến độ hoặc tạm dừng.');
-  const canStart = blockers.length === 0 && !locked && !picking && !granting && !renaming && !starting && !folderExcelBusy && !folderNamingOpen;
+  const canStart = blockers.length === 0 && !locked && !picking && !granting && !renaming && !starting && !folderExcelBusy && !folderNamingOpen && !agentBusy && !savedBatchBusy;
 
   const handleSaveStore = async (normalized, meta) => {
     const result = await saveWatermarkStore(normalized, meta);
@@ -613,12 +656,17 @@ export default function WatermarkAuto() {
       accentColor: options.accentColor,
     };
     try {
+      const externalNames = namingSource === 'excel' && importedResult
+        ? { shared: importedResult.shared, byStore: importedResult.byStore }
+        : null;
       let result;
       if (useStoreMode) {
         const storeTargets = await buildStoreTargets(selectedStores);
         result = await runner.start({
           storeTargets,
           onlyMissingImages,
+          namingSource,
+          externalNames,
         });
       } else {
         result = await runner.start({
@@ -632,6 +680,8 @@ export default function WatermarkAuto() {
           outputSize,
           model: selectedModel,
           prompt,
+          namingSource,
+          externalNames,
         });
       }
       if (!result.ok) {
@@ -701,6 +751,114 @@ export default function WatermarkAuto() {
     });
     if (result.ok) {
       toast.success(`Đã đổi tên thành ${result.fileName}`);
+    }
+  };
+
+  // External Agent export/import handlers
+  const handleExportAgentExcel = async ({ entries, multiStoreColumns }) => {
+    setAgentBusy(true);
+    setAgentError(null);
+    try {
+      const { exportAgentImageExcel } = await import('../utils/watermarkAutoAgentExcel.js');
+      exportAgentImageExcel({
+        entries,
+        stores: useStoreMode ? selectedStores : [],
+        multiStoreColumns,
+      });
+      toast.success(`Đã xuất Excel mẫu cho ${entries.length} ảnh.`);
+    } catch (error) {
+      setAgentError(error?.message || 'Không xuất được file Excel mẫu.');
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const handleExportAgentZip = async ({ entries, multiStoreColumns }) => {
+    setAgentBusy(true);
+    setAgentError(null);
+    setAgentZipProgress({ current: 0, total: entries.length });
+    try {
+      const { exportAgentPackageZip } = await import('../utils/watermarkAutoAgentExcel.js');
+      const result = await exportAgentPackageZip({
+        products: selectedProducts,
+        stores: useStoreMode ? selectedStores : [],
+        indexData: runner.getIndexData(),
+        userPrompt: prompt,
+        multiStoreColumns,
+        onlyMissingImages: useStoreMode ? onlyMissingImages : false,
+        createPreviewBlob: async (file) => createThumbnailBlob(file, 512, 0.8),
+        onProgress: (progress) => setAgentZipProgress(progress),
+      });
+      toast.success(`Đã tạo gói ZIP gửi Agent (${result.total} ảnh + Excel + Prompt).`);
+    } catch (error) {
+      setAgentError(error?.message || 'Không tạo được gói ZIP gửi Agent.');
+    } finally {
+      setAgentBusy(false);
+      setAgentZipProgress(null);
+    }
+  };
+
+  const handleCopyAgentPrompt = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('Đã sao chép Prompt hướng dẫn gửi Agent.');
+    } catch {
+      toast.error('Không sao chép được Prompt. Hãy dùng gói ZIP (có sẵn file PROMPT_CHO_AGENT.md).');
+    }
+  };
+
+  const handleImportAgentRows = (rows, sourceLabel) => {
+    setAgentError(null);
+    try {
+      const resolved = resolveImportedImageNames({
+        rows,
+        products,
+        stores: useStoreMode ? selectedStores : [],
+      });
+      setImportedRows(rows);
+      setImportedSourceLabel(sourceLabel);
+      setStartError(null);
+      if (resolved.matchedCount === 0) {
+        setAgentError('Không khớp được ảnh nào với danh sách hiện tại. Hãy kiểm tra lại file Excel đã xuất từ đúng bộ thư mục này.');
+      } else {
+        toast.success(`Đã nạp tên cho ${resolved.selectedCovered}/${resolved.selectedTotal} ảnh đang chọn.`);
+      }
+    } catch (error) {
+      setAgentError(error?.message || 'Không nạp được danh sách tên ảnh.');
+    }
+  };
+
+  const handleExportSavedRenameExcel = async (itemsToExport) => {
+    setSavedBatchBusy(true);
+    setSavedBatchError(null);
+    try {
+      const { exportSavedRenameExcel } = await import('../utils/watermarkAutoAgentExcel.js');
+      exportSavedRenameExcel(itemsToExport);
+      toast.success(`Đã xuất Excel đổi tên hàng loạt (${itemsToExport.length} ảnh đã lưu).`);
+    } catch (error) {
+      setSavedBatchError(error?.message || 'Không xuất được file Excel.');
+    } finally {
+      setSavedBatchBusy(false);
+    }
+  };
+
+  const handleImportSavedRenameExcel = async (file) => {
+    setSavedBatchBusy(true);
+    setSavedBatchError(null);
+    try {
+      const { parseSavedRenameExcelFile } = await import('../utils/watermarkAutoAgentExcel.js');
+      const rows = await parseSavedRenameExcelFile(file);
+      const changes = prepareSavedBatchRenames(rows, savedItems);
+      if (!changes.length) {
+        toast.info('Không có tên file nào thay đổi trong Excel.');
+        return;
+      }
+      const { renamed } = await runner.batchRenameSavedFiles(changes);
+      toast.success(`Đã đổi tên hàng loạt ${renamed} ảnh trong Result.`);
+    } catch (error) {
+      setSavedBatchError(error?.message || 'Không nhập được Excel đổi tên hàng loạt.');
+    } finally {
+      setSavedBatchBusy(false);
     }
   };
 
@@ -960,33 +1118,66 @@ export default function WatermarkAuto() {
                     </label>
                   )}
 
-                  <label className="wma-field">
-                    <span className="wm-section-label">Model AI</span>
-                    <select
-                      className="wm-input"
-                      value={selectedModel}
-                      onChange={(event) => setModel(event.target.value)}
-                      disabled={aiAccess.status !== 'allowed'}
-                    >
-                      {!availableModels.length && <option value="">Chưa có model được cấp quyền</option>}
-                      {availableModels.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-                    </select>
-                  </label>
+                  <AgentNamingPanel
+                    namingSource={namingSource}
+                    onNamingSourceChange={(next) => {
+                      setNamingSource(next);
+                      setStartError(null);
+                    }}
+                    products={products}
+                    stores={useStoreMode ? selectedStores : []}
+                    indexData={runner.getIndexData()}
+                    onlyMissingImages={useStoreMode ? onlyMissingImages : false}
+                    userPrompt={prompt}
+                    locked={locked || renaming || folderExcelBusy}
+                    importedResult={importedResult}
+                    allowFallbackForMissing={allowFallbackForMissing}
+                    onAllowFallbackChange={setAllowFallbackForMissing}
+                    onImportRows={handleImportAgentRows}
+                    onClearImported={() => {
+                      setImportedRows(null);
+                      setImportedSourceLabel('');
+                      setAgentError(null);
+                    }}
+                    onExportExcel={handleExportAgentExcel}
+                    onExportZip={handleExportAgentZip}
+                    onCopyPrompt={handleCopyAgentPrompt}
+                    busy={agentBusy}
+                    zipProgress={agentZipProgress}
+                    error={agentError}
+                  />
 
-                  {accessCopy && aiAccess.status !== 'loading' && (
-                    <div className="wma-notice wma-notice--warning" role="status">
-                      <span>{accessCopy.message}</span>
-                      {aiAccess.status === 'signed_out' && (
-                        <button type="button" className="wm-btn-outline wm-btn-small" onClick={handleRequestLogin}>Đăng nhập</button>
+                  {namingSource === 'api' && (
+                    <>
+                      <label className="wma-field">
+                        <span className="wm-section-label">Model AI</span>
+                        <select
+                          className="wm-input"
+                          value={selectedModel}
+                          onChange={(event) => setModel(event.target.value)}
+                          disabled={aiAccess.status !== 'allowed'}
+                        >
+                          {!availableModels.length && <option value="">Chưa có model được cấp quyền</option>}
+                          {availableModels.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+                        </select>
+                      </label>
+
+                      {accessCopy && aiAccess.status !== 'loading' && (
+                        <div className="wma-notice wma-notice--warning" role="status">
+                          <span>{accessCopy.message}</span>
+                          {aiAccess.status === 'signed_out' && (
+                            <button type="button" className="wm-btn-outline wm-btn-small" onClick={handleRequestLogin}>Đăng nhập</button>
+                          )}
+                          {aiAccess.status !== 'signed_out' && (
+                            <button type="button" className="wm-btn-outline wm-btn-small" onClick={aiAccess.refresh}>Kiểm tra lại</button>
+                          )}
+                        </div>
                       )}
-                      {aiAccess.status !== 'signed_out' && (
-                        <button type="button" className="wm-btn-outline wm-btn-small" onClick={aiAccess.refresh}>Kiểm tra lại</button>
-                      )}
-                    </div>
+                    </>
                   )}
 
                   <details className="wma-advanced">
-                    <summary>Nâng cao: prompt đặt tên{useStoreMode ? ' mặc định' : ''}</summary>
+                    <summary>Nâng cao: prompt đặt tên{useStoreMode ? ' mặc định' : ''}{namingSource === 'excel' ? ' (kèm vào gói gửi Agent)' : ''}</summary>
                     <label className="wma-field">
                       <span className="wma-field-row">
                         <span className="wm-section-label">Nội dung prompt</span>
@@ -1106,6 +1297,10 @@ export default function WatermarkAuto() {
                 onCopyMultiReport={handleCopyMultiReport}
                 onDownloadMultiCsv={handleDownloadMultiCsv}
                 onDownloadMultiJson={handleDownloadMultiJson}
+                onExportSavedRenameExcel={handleExportSavedRenameExcel}
+                onImportSavedRenameExcel={handleImportSavedRenameExcel}
+                batchRenameBusy={savedBatchBusy}
+                batchRenameError={savedBatchError}
               />
             )}
           </div>

@@ -9,8 +9,8 @@ import SplitPdfTool from './SplitPdfTool.jsx';
 import styles from './FileConvert.module.css';
 
 const TOOLS = [
-  { id: 'anh-sang-pdf', label: 'Ảnh sang PDF', description: 'Ghép JPG, PNG thành một PDF', icon: FiFileText, Component: ImageToPdfTool },
-  { id: 'pdf-sang-anh', label: 'PDF sang ảnh', description: 'Xuất trang PDF thành PNG, JPEG', icon: FiImage, Component: PdfToImageTool },
+  { id: 'anh-sang-pdf', label: 'Ảnh sang PDF', description: 'Gộp 1 PDF hoặc tạo PDF riêng từng ảnh', icon: FiFileText, Component: ImageToPdfTool },
+  { id: 'pdf-sang-anh', label: 'PDF sang ảnh', description: 'Chuyển một hoặc nhiều PDF thành ảnh', icon: FiImage, Component: PdfToImageTool },
   { id: 'gop-pdf', label: 'Gộp PDF', description: 'Nối nhiều PDF theo thứ tự', icon: FiLayers, Component: MergePdfTool },
   { id: 'tach-pdf', label: 'Tách trang PDF', description: 'Trích các trang thành PDF mới', icon: FiScissors, Component: SplitPdfTool },
 ];
