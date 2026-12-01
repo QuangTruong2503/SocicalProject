@@ -10,7 +10,6 @@ import ProductFolderPicker from '../components/watermark/auto/ProductFolderPicke
 import FolderNamingDialog from '../components/watermark/auto/FolderNamingDialog.jsx';
 import AutoProcessingProgress from '../components/watermark/auto/AutoProcessingProgress.jsx';
 import StoreManagerPanel from '../components/watermark/auto/StoreManagerPanel.jsx';
-import SavedProductsInspector from '../components/watermark/auto/SavedProductsInspector.jsx';
 import AgentNamingPanel from '../components/watermark/auto/AgentNamingPanel.jsx';
 import { useAuth } from '../hooks/useAuth.js';
 import { useAiNamingAccess } from '../hooks/useAiNamingAccess.js';
@@ -42,12 +41,6 @@ import {
   reportToText,
 } from '../utils/watermarkAutoNaming.js';
 import {
-  MULTI_STORE_CSV_HEADER,
-  multiStoreItemsToCsvRows,
-  multiStoreItemsToText,
-} from '../utils/watermarkAutoStores.js';
-import {
-  prepareSavedBatchRenames,
   resolveImportedImageNames,
 } from '../utils/watermarkAutoAgentNaming.js';
 import { createThumbnailBlob } from '../utils/imageThumbnail.js';
@@ -174,7 +167,7 @@ export default function WatermarkAuto() {
   const [customRoots, setCustomRoots] = useState(() => new Map());
   const storeLogoUrlsRef = useRef(new Map());
 
-  // External Agent / Excel naming mode (0 API calls) & Saved batch Excel rename
+  // External Agent / Excel naming mode (0 API calls)
   const [namingSource, setNamingSource] = useState('api');
   const [importedRows, setImportedRows] = useState(null);
   const [importedSourceLabel, setImportedSourceLabel] = useState('');
@@ -182,8 +175,6 @@ export default function WatermarkAuto() {
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentZipProgress, setAgentZipProgress] = useState(null);
   const [agentError, setAgentError] = useState(null);
-  const [savedBatchBusy, setSavedBatchBusy] = useState(false);
-  const [savedBatchError, setSavedBatchError] = useState(null);
 
   // Fixed when a run starts, so its events stay with that account.
   const runContextRef = useRef(null);
@@ -337,7 +328,6 @@ export default function WatermarkAuto() {
     resultPermission,
     customRootNames,
     legacyResultCount,
-    savedItems,
   } = snapshot;
   const locked = run?.state === 'running' || run?.state === 'stopping';
   const now = useTicker(Boolean(run?.pause?.until));
@@ -525,7 +515,7 @@ export default function WatermarkAuto() {
 
   if (!engine || !optionsHydrated) blockers.push('Đang chuẩn bị bộ xử lý ảnh…');
   if (folderNamingBusy && !folderNamingOpen) blockers.push('Đang xử lý bản nháp tên folder. Mở hộp thoại để xem tiến độ hoặc tạm dừng.');
-  const canStart = blockers.length === 0 && !locked && !picking && !granting && !renaming && !starting && !folderExcelBusy && !folderNamingOpen && !agentBusy && !savedBatchBusy;
+  const canStart = blockers.length === 0 && !locked && !picking && !granting && !renaming && !starting && !folderExcelBusy && !folderNamingOpen && !agentBusy;
 
   const handleSaveStore = async (normalized, meta) => {
     const result = await saveWatermarkStore(normalized, meta);
@@ -696,64 +686,6 @@ export default function WatermarkAuto() {
     }
   };
 
-  const canRerunItem = useCallback((item) => {
-    if (!item?.productId || !item?.sourceFingerprint) return false;
-    const product = products.find((p) => p.id === item.productId);
-    const store = activeStores.find((s) => s.id === item.storeId);
-    return Boolean(product && store && (store.logoUrl || store.logoPath));
-  }, [products, activeStores]);
-
-  const handleRerunImage = async (item) => {
-    const product = products.find((p) => p.id === item.productId);
-    const store = activeStores.find((s) => s.id === item.storeId);
-    if (!product || !store) return;
-    const sourceImage = product.images.find((img) => `${img.sourceName.toLowerCase()}|${img.size}|${img.lastModified}` === item.sourceFingerprint);
-    if (!sourceImage) {
-      toast.warning('Không tìm thấy ảnh nguồn tương ứng trong danh sách hiện tại.');
-      return;
-    }
-    setStarting(true);
-    try {
-      const storeTargets = await buildStoreTargets([store]);
-      const result = await runner.start({
-        storeTargets,
-        onlyMissingImages: false,
-        onlyProductIds: [product.id],
-        onlyImageIds: [sourceImage.id],
-      });
-      if (!result.ok) {
-        toast.error(START_ERRORS[result.reason] || 'Chưa chạy lại được ảnh này.');
-      } else {
-        toast.info(`Đang chạy lại ${item.sourceName} cho ${store.name}…`);
-      }
-    } finally {
-      setStarting(false);
-    }
-  };
-
-  const handleToggleVerify = async (payload) => {
-    const result = await runner.markProductStoreVerified(payload);
-    if (!result.ok) {
-      toast.error(result.error || 'Không cập nhật được trạng thái duyệt.');
-    } else {
-      toast.success(payload.verified ? `Đã đánh dấu duyệt: ${payload.productName} (${payload.store.name})` : `Đã bỏ duyệt: ${payload.productName}`);
-    }
-  };
-
-  const handleRenameSavedFile = async (item, newBaseName) => {
-    const result = await runner.renameSavedFile({
-      storeId: item.storeId,
-      storeFolderCode: item.storeFolderCode,
-      productFolderName: item.productFolderName,
-      sourceFingerprint: item.sourceFingerprint,
-      oldFileName: item.outputName,
-      newBaseName,
-    });
-    if (result.ok) {
-      toast.success(`Đã đổi tên thành ${result.fileName}`);
-    }
-  };
-
   // External Agent export/import handlers
   const handleExportAgentExcel = async ({ entries, multiStoreColumns }) => {
     setAgentBusy(true);
@@ -828,48 +760,6 @@ export default function WatermarkAuto() {
     }
   };
 
-  const handleExportSavedRenameExcel = async (itemsToExport) => {
-    setSavedBatchBusy(true);
-    setSavedBatchError(null);
-    try {
-      const { exportSavedRenameExcel } = await import('../utils/watermarkAutoAgentExcel.js');
-      exportSavedRenameExcel(itemsToExport);
-      toast.success(`Đã xuất Excel đổi tên hàng loạt (${itemsToExport.length} ảnh đã lưu).`);
-    } catch (error) {
-      setSavedBatchError(error?.message || 'Không xuất được file Excel.');
-    } finally {
-      setSavedBatchBusy(false);
-    }
-  };
-
-  const handleImportSavedRenameExcel = async (file) => {
-    setSavedBatchBusy(true);
-    setSavedBatchError(null);
-    try {
-      const { parseSavedRenameExcelFile } = await import('../utils/watermarkAutoAgentExcel.js');
-      const rows = await parseSavedRenameExcelFile(file);
-      const changes = prepareSavedBatchRenames(rows, savedItems);
-      if (!changes.length) {
-        toast.info('Không có tên file nào thay đổi trong Excel.');
-        return;
-      }
-      const { renamed } = await runner.batchRenameSavedFiles(changes);
-      toast.success(`Đã đổi tên hàng loạt ${renamed} ảnh trong Result.`);
-    } catch (error) {
-      setSavedBatchError(error?.message || 'Không nhập được Excel đổi tên hàng loạt.');
-    } finally {
-      setSavedBatchBusy(false);
-    }
-  };
-
-  const rootNameByStoreId = useMemo(() => {
-    const map = new Map();
-    for (const [id, name] of Object.entries(customRootNames || {})) {
-      map.set(id, name);
-    }
-    return map;
-  }, [customRootNames]);
-
   const reportRows = () => buildReportRows(runProducts);
   const summaryText = () => {
     if (!run) return '';
@@ -941,29 +831,6 @@ export default function WatermarkAuto() {
       return;
     }
     downloadCsv(REPORT_CSV_HEADER, reportRowsToCsvRows(reportRows()), `watermark-auto-${Date.now()}.csv`, { neutralizeFormulas: true });
-  };
-
-  const handleCopyMultiReport = async (itemsToExport) => {
-    try {
-      await navigator.clipboard.writeText(multiStoreItemsToText(itemsToExport, rootNameByStoreId, resultRootName));
-      toast.success('Đã sao chép danh sách ảnh đa cửa hàng.');
-    } catch {
-      toast.error('Không sao chép được. Hãy dùng “Tải CSV đa cửa hàng”.');
-    }
-  };
-
-  const handleDownloadMultiCsv = (itemsToExport) => {
-    downloadCsv(
-      MULTI_STORE_CSV_HEADER,
-      multiStoreItemsToCsvRows(itemsToExport, rootNameByStoreId, resultRootName),
-      `watermark-auto-kiem-tra-${Date.now()}.csv`,
-      { neutralizeFormulas: true },
-    );
-  };
-
-  const handleDownloadMultiJson = (itemsToExport) => {
-    const payload = { createdAt: new Date().toISOString(), total: itemsToExport.length, items: itemsToExport };
-    downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `watermark-auto-kiem-tra-${Date.now()}.json`);
   };
 
   const handleRequestLogin = () => navigate('/auth', { state: { from: '/tools/watermark/auto' } });
@@ -1173,38 +1040,38 @@ export default function WatermarkAuto() {
                           )}
                         </div>
                       )}
+
+                      <details className="wma-advanced">
+                        <summary>Nâng cao: prompt đặt tên{useStoreMode ? ' mặc định' : ''}</summary>
+                        <label className="wma-field">
+                          <span className="wma-field-row">
+                            <span className="wm-section-label">Nội dung prompt</span>
+                            <small aria-hidden="true">{prompt.length}/{IMAGE_NAME_LIMITS.maxPromptLength}</small>
+                          </span>
+                          <textarea
+                            className="wm-input wma-prompt"
+                            value={prompt}
+                            onChange={(event) => setPrompt(event.target.value)}
+                            maxLength={IMAGE_NAME_LIMITS.maxPromptLength}
+                            rows={8}
+                          />
+                        </label>
+                        <div className="wma-field-row">
+                          <small className="wm-muted-text">
+                            {'{{productName}}'} được thay bằng tên thư mục sản phẩm. Dùng chung prompt đã lưu với trang Watermark.
+                          </small>
+                          <button
+                            type="button"
+                            className="wm-btn-outline wm-btn-small"
+                            onClick={() => setPrompt(DEFAULT_IMAGE_NAME_PROMPT)}
+                            disabled={prompt === DEFAULT_IMAGE_NAME_PROMPT}
+                          >
+                            Khôi phục mặc định
+                          </button>
+                        </div>
+                      </details>
                     </>
                   )}
-
-                  <details className="wma-advanced">
-                    <summary>Nâng cao: prompt đặt tên{useStoreMode ? ' mặc định' : ''}{namingSource === 'excel' ? ' (kèm vào gói gửi Agent)' : ''}</summary>
-                    <label className="wma-field">
-                      <span className="wma-field-row">
-                        <span className="wm-section-label">Nội dung prompt</span>
-                        <small aria-hidden="true">{prompt.length}/{IMAGE_NAME_LIMITS.maxPromptLength}</small>
-                      </span>
-                      <textarea
-                        className="wm-input wma-prompt"
-                        value={prompt}
-                        onChange={(event) => setPrompt(event.target.value)}
-                        maxLength={IMAGE_NAME_LIMITS.maxPromptLength}
-                        rows={8}
-                      />
-                    </label>
-                    <div className="wma-field-row">
-                      <small className="wm-muted-text">
-                        {'{{productName}}'} được thay bằng tên thư mục sản phẩm. Dùng chung prompt đã lưu với trang Watermark.
-                      </small>
-                      <button
-                        type="button"
-                        className="wm-btn-outline wm-btn-small"
-                        onClick={() => setPrompt(DEFAULT_IMAGE_NAME_PROMPT)}
-                        disabled={prompt === DEFAULT_IMAGE_NAME_PROMPT}
-                      >
-                        Khôi phục mặc định
-                      </button>
-                    </div>
-                  </details>
 
                   <p className="wma-privacy">
                     <span aria-hidden="true">ⓘ</span> Ảnh được xử lý trên máy. Bản ảnh nhỏ được gửi tới dịch vụ AI để đặt tên.
@@ -1281,28 +1148,6 @@ export default function WatermarkAuto() {
               onDownloadCsv={handleDownloadCsv}
             />
             {startError && <p className="wma-row-error wma-start-error" role="alert">{startError}</p>}
-
-            {useStoreMode && (
-              <SavedProductsInspector
-                items={savedItems}
-                stores={activeStores}
-                locked={locked || starting || renaming}
-                hasCurrentRunItems={savedItems.some((item) => item.isCurrentRun)}
-                readSavedImageFile={(item) => runner.readSavedImageFile(item)}
-                onZoom={setZoomLogo}
-                onToggleVerify={handleToggleVerify}
-                onRenameFile={handleRenameSavedFile}
-                onRerunImage={handleRerunImage}
-                canRerunItem={canRerunItem}
-                onCopyMultiReport={handleCopyMultiReport}
-                onDownloadMultiCsv={handleDownloadMultiCsv}
-                onDownloadMultiJson={handleDownloadMultiJson}
-                onExportSavedRenameExcel={handleExportSavedRenameExcel}
-                onImportSavedRenameExcel={handleImportSavedRenameExcel}
-                batchRenameBusy={savedBatchBusy}
-                batchRenameError={savedBatchError}
-              />
-            )}
           </div>
         </div>
         <FolderNamingDialog

@@ -241,44 +241,14 @@ test('multi-store workflow: 5 products -> Store A -> batch Store C (0 extra AI) 
   assert.deepEqual(filesD, ['sp-1-goc-nghieng-1-shopd.jpg', 'sp-1-goc-nghieng-2-shopd.jpg']);
   assert.equal(new Set([...filesA, ...filesC, ...filesD]).size, 6);
 
-  // Wait for post-run syncResultStates to update savedItems and matrix.
+  // Wait for post-run syncResultStates to update matrix.
   await runner.refreshResultStatus();
   const synced = runner.getSnapshot();
-  assert.equal(synced.savedItems.length, 21); // 7 * 3 stores
-  assert.equal(synced.savedItems.filter((item) => item.isCurrentRun).length, 14); // C + D from latest run
   assert.ok(synced.products.every((p) => p.storeStates[STORE_A.id].state === 'processed'
     && p.storeStates[STORE_C.id].state === 'processed'
     && p.storeStates[STORE_D.id].state === 'processed'));
 
-  // 3. Inspector: read saved file, mark SP 1 verified for Store C, inline rename a saved file!
-  const targetItem = synced.savedItems.find((item) => item.storeId === STORE_C.id && item.productFolderName === 'SP 1');
-  assert.ok(targetItem);
-  const savedFile = await runner.readSavedImageFile(targetItem);
-  assert.ok(savedFile);
-  assert.match(await savedFile.text(), /wm:blob:logo-c:/);
-
-  const verifyResult = await runner.markProductStoreVerified({
-    store: STORE_C,
-    productFolderName: 'SP 1',
-    productName: 'SP 1',
-    verified: true,
-  });
-  assert.equal(verifyResult.ok, true);
-  assert.ok(runner.getSnapshot().products.find((p) => p.name === 'SP 1').storeStates[STORE_C.id].verifiedAt);
-
-  const renamed = await runner.renameSavedFile({
-    storeId: STORE_C.id,
-    storeFolderCode: STORE_C.folderCode,
-    productFolderName: 'SP 1',
-    sourceFingerprint: targetItem.sourceFingerprint,
-    oldFileName: targetItem.outputName,
-    newBaseName: 'chc-sp-1-anh-dep-chinh',
-  });
-  assert.equal(renamed.fileName, 'chc-sp-1-anh-dep-chinh.jpg');
-  assert.ok(sp1C.file('chc-sp-1-anh-dep-chinh.jpg'));
-  assert.equal(sp1C.file(targetItem.outputName), undefined);
-
-  // 4. Add 1 brand-new image to SP 1, rescan, and run Store C with onlyMissingImages=true -> skips the 2 existing images and processes ONLY the 1 new image!
+  // 3. Add 1 brand-new image to SP 1, rescan, and run Store C with onlyMissingImages=true -> skips the 2 existing images and processes ONLY the 1 new image!
   const sp1Source = await parent.getDirectoryHandle('SP 1');
   sp1Source.addFile('IMG_003.jpg', JPEG);
   const sp1Prod = runner.getSnapshot().products.find((p) => p.name === 'SP 1');

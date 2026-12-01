@@ -210,7 +210,7 @@ test('swapped and case-only source folder renames succeed without collision', as
 const namesIn = (root, name) => [...(resultDir(root, name)?.children.keys() ?? [])].sort();
 const product = (snap, name) => snap().products.find((item) => item.name === name);
 
-test('parent folder: one product per request, ≤6 images, >60 images go through', async () => {
+test('parent folder: one product per request, ≤12 images, >60 images go through', async () => {
   const root = makeTree('SanPham', {
     'Máy khoan Bosch GSB 13 RE': imagesSpec(70),
     'Máy mài Makita 9553B': { 'IMG_003.webp': [...'RIFF'].map((c) => c.charCodeAt(0)).concat([0, 0, 0, 0], [...'WEBP'].map((c) => c.charCodeAt(0))) },
@@ -224,15 +224,16 @@ test('parent folder: one product per request, ≤6 images, >60 images go through
   assert.deepEqual(await runner.start(CONFIG), { ok: true });
   await runner.idle();
 
-  assert.equal(log.ai.length, 13, '70 images → 12 batches, + 1 for the second product');
-  assert.ok(log.ai.every((request) => request.images.length <= 6));
-  assert.equal(log.ai.filter((request) => request.productName === 'Máy khoan Bosch GSB 13 RE').length, 12);
+  assert.equal(log.ai.length, 7, '70 images → 6 batches (≤12 each), + 1 for the second product');
+  assert.ok(log.ai.every((request) => request.images.length <= 12));
+  assert.equal(log.ai.filter((request) => request.productName === 'Máy khoan Bosch GSB 13 RE').length, 6);
   assert.equal(log.ai.filter((request) => request.productName === 'Máy mài Makita 9553B').length, 1);
   assert.ok(log.ai.every((request) => request.images.every((image) => image.id.startsWith(request.productName === 'Máy khoan Bosch GSB 13 RE' ? 'p1-' : 'p2-'))));
-  assert.equal(new Set(log.ai.map((request) => request.requestId)).size, 13, 'new requestId per batch');
+  assert.equal(new Set(log.ai.map((request) => request.requestId)).size, 7, 'new requestId per batch');
   assert.equal(new Set(log.ai.map((request) => request.aiRunId)).size, 1, 'one aiRunId per click');
   assert.equal(log.ai[0].prompt, CONFIG.prompt);
   assert.equal(log.ai[0].model, 'gpt-6-luna');
+  assert.equal(log.ai[0].serviceTier, 'flex');
 
   const drill = root.file('Máy khoan Bosch GSB 13 RE').handle;
   assert.equal(namesIn(resultRoot, drill.name).length, 70);
@@ -251,7 +252,7 @@ test('parent folder: one product per request, ≤6 images, >60 images go through
 });
 
 test('two products overlap, a free slot takes the next folder, batches within each folder stay ordered', async (t) => {
-  const root = makeTree('P', { A: imagesSpec(13), B: imagesSpec(1), C: imagesSpec(1), D: imagesSpec(1) });
+  const root = makeTree('P', { A: imagesSpec(25), B: imagesSpec(1), C: imagesSpec(1), D: imagesSpec(1) });
   const gateA = deferred();
   const gateB = deferred();
   t.after(() => { gateA.resolve(); gateB.resolve(); });
@@ -284,12 +285,14 @@ test('two products overlap, a free slot takes the next folder, batches within ea
   await runner.idle();
   assert.equal(maximum, 2);
   assert.deepEqual(log.ai.filter((input) => input.productName === 'A').map((input) => input.images.map((image) => image.position)), [
-    [1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12], [13],
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+    [25],
   ]);
-  assert.equal(snap().run.saved, 16);
+  assert.equal(snap().run.saved, 28);
   assert.deepEqual(snap().run.activeProducts, []);
   assert.equal(log.segments.length, 1);
-  assert.equal(log.segments[0].segment.write.written, 16);
+  assert.equal(log.segments[0].segment.write.written, 28);
 });
 
 test('stop waits for both concurrent requests, ignores late answers and resumes every unfinished product', async (t) => {
@@ -466,7 +469,7 @@ test('unclear images keep the padded fallback name and are flagged; review is pa
 });
 
 test('names stay unique per Result product across batches and against files already there', async () => {
-  const root = makeTree('P', { 'Máy': { ...imagesSpec(8), Named: { 'may-giong.jpg': JPEG, 'MAY-GIONG-2.JPG': JPEG } } });
+  const root = makeTree('P', { 'Máy': { ...imagesSpec(14), Named: { 'may-giong.jpg': JPEG, 'MAY-GIONG-2.JPG': JPEG } } });
   const { runner, log, resultRoot } = setup({
     picks: [root.file('Máy').handle],
     ai: ({ images }) => ({ data: { items: images.map((image) => ({ imageId: image.id, suggestedName: 'may-giong', needsReview: false })), failed: [] }, error: null, code: null }),
@@ -479,16 +482,16 @@ test('names stay unique per Result product across batches and against files alre
   await runner.idle();
   assert.equal(log.ai.length, 2);
   const names = namesIn(resultRoot, 'Máy');
-  assert.equal(names.length, 10);
-  assert.ok(names.includes('may-giong-10.jpg') && names.includes('may-giong-3.jpg'));
-  assert.equal(new Set(names.map((name) => name.toLowerCase())).size, 10);
+  assert.equal(names.length, 16);
+  assert.ok(names.includes('may-giong-16.jpg') && names.includes('may-giong-3.jpg'));
+  assert.equal(new Set(names.map((name) => name.toLowerCase())).size, 16);
   // IMG_1 got the first free suffix: order follows the folder, not the answers.
   const image1 = [...resultRoot.fs.writes].find((write) => write.path.endsWith('may-giong-3.jpg'));
   assert.equal(await image1.data.text(), 'wm(IMG_1.jpg)@800x600');
 });
 
 test('stop: a late answer is not written, saved files stay, resume only does the rest', async () => {
-  const root = makeTree('P', { 'Máy': imagesSpec(12) });
+  const root = makeTree('P', { 'Máy': imagesSpec(24) });
   const gate = deferred();
   const { runner, log, snap, resultRoot } = setup({
     picks: [root.file('Máy').handle],
@@ -507,15 +510,15 @@ test('stop: a late answer is not written, saved files stay, resume only does the
   await runner.idle();
   assert.equal(snap().run.state, 'paused');
   assert.equal(snap().run.pause.kind, 'stopped');
-  assert.equal(namesIn(resultRoot, 'Máy').length, 6, 'only the first batch');
-  assert.deepEqual([snap().run.saved, snap().run.errors, snap().run.pending], [6, 0, 6], 'not counted as AI errors');
+  assert.equal(namesIn(resultRoot, 'Máy').length, 12, 'only the first batch');
+  assert.deepEqual([snap().run.saved, snap().run.errors, snap().run.pending], [12, 0, 12], 'not counted as AI errors');
 
   const rendersBefore = log.renders.length;
   assert.deepEqual(runner.resume(), { ok: true });
   await runner.idle();
   assert.equal(snap().run.state, 'finished');
-  assert.equal(namesIn(resultRoot, 'Máy').length, 12);
-  assert.deepEqual(log.renders.slice(rendersBefore).map((call) => call.name), Array.from({ length: 6 }, (_, i) => `IMG_${i + 7}.jpg`));
+  assert.equal(namesIn(resultRoot, 'Máy').length, 24);
+  assert.deepEqual(log.renders.slice(rendersBefore).map((call) => call.name), Array.from({ length: 12 }, (_, i) => `IMG_${i + 13}.jpg`));
   assert.equal(log.ai[2].requestId !== log.ai[1].requestId, true);
 });
 
@@ -668,7 +671,7 @@ test('broken images and canvas limits fail alone and are never sent to AI', asyn
 });
 
 test('rate limit pauses the queue until the wait is over; images wait instead of failing', async () => {
-  const root = makeTree('P', { 'Máy': imagesSpec(8) });
+  const root = makeTree('P', { 'Máy': imagesSpec(14) });
   let limited = true;
   const { runner, log, snap, clock } = setup({
     picks: [root.file('Máy').handle],
@@ -683,19 +686,19 @@ test('rate limit pauses the queue until the wait is over; images wait instead of
   assert.equal(run.state, 'paused');
   assert.equal(run.pause.code, 'rate_limited');
   assert.equal(run.pause.until, clock.value + 120_000);
-  assert.deepEqual([run.saved, run.errors, run.pending], [6, 0, 2]);
+  assert.deepEqual([run.saved, run.errors, run.pending], [12, 0, 2]);
   assert.equal(runner.resume().reason, 'wait');
   assert.equal(log.ai.length, 2, 'no request while waiting');
   clock.value += 121_000;
   limited = false;
   assert.deepEqual(runner.resume(), { ok: true });
   await runner.idle();
-  assert.equal(snap().run.saved, 8);
+  assert.equal(snap().run.saved, 14);
 });
 
 test('access, quota and session errors stop new requests and are reported', async () => {
   for (const code of ['AI_NAMING_ACCESS_DENIED', 'AI_QUOTA_EXCEEDED', 'AUTH_REQUIRED', 'AI_USAGE_PAUSED', 'network', 'timeout', 'too_many_concurrent']) {
-    const root = makeTree('P', { 'Máy': imagesSpec(12) });
+    const root = makeTree('P', { 'Máy': imagesSpec(24) });
     const { runner, log, snap } = setup({ picks: [root.file('Máy').handle], ai: () => ({ data: null, code, error: `lỗi ${code}` }) });
     await runner.addProductFolder();
     await runner.start(CONFIG);
@@ -710,13 +713,13 @@ test('access, quota and session errors stop new requests and are reported', asyn
 });
 
 test('other AI errors fail their batch; repeated ones pause instead of failing everything', async () => {
-  const root = makeTree('P', { 'Máy': imagesSpec(30) });
+  const root = makeTree('P', { 'Máy': imagesSpec(48) });
   const { runner, log, snap } = setup({ picks: [root.file('Máy').handle], ai: () => ({ data: null, code: 'invalid_response', error: 'Máy chủ trả về dữ liệu không hợp lệ.' }) });
   await runner.addProductFolder();
   await runner.start(CONFIG);
   await runner.idle();
   assert.equal(log.ai.length, MAX_FAILED_BATCHES_IN_A_ROW);
-  assert.equal(snap().run.errors, 6 * (MAX_FAILED_BATCHES_IN_A_ROW - 1));
+  assert.equal(snap().run.errors, 12 * (MAX_FAILED_BATCHES_IN_A_ROW - 1));
   assert.equal(snap().run.state, 'paused');
 });
 
@@ -734,9 +737,9 @@ test('disk full pauses the whole run', async () => {
 });
 
 test('a source folder that loses permission before its next batch is blocked alone and resumes the remaining images', async () => {
-  const root = makeTree('P', { A: imagesSpec(8), B: imagesSpec(2) });
+  const root = makeTree('P', { A: imagesSpec(14), B: imagesSpec(2) });
   const a = root.file('A').handle;
-  const nextFile = a.file('IMG_7.jpg').handle;
+  const nextFile = a.file('IMG_13.jpg').handle;
   const originalGetFile = nextFile.getFile.bind(nextFile);
   const { runner, log, snap, resultRoot } = setup({
     picks: [root],
@@ -757,7 +760,7 @@ test('a source folder that loses permission before its next batch is blocked alo
   const productA = view.products.find((item) => item.name === 'A');
   assert.equal(productA.status, 'blocked');
   assert.equal(productA.blocked.code, 'permission');
-  assert.deepEqual(productA.images.map((image) => image.status), [...Array(6).fill('saved'), 'cancelled', 'cancelled'], 'remaining images wait instead of failing');
+  assert.deepEqual(productA.images.map((image) => image.status), [...Array(12).fill('saved'), 'cancelled', 'cancelled'], 'remaining images wait instead of failing');
   assert.equal(view.products.find((item) => item.name === 'B').status, 'done', 'other folders continue');
   assert.deepEqual([view.run.state, view.run.pause.kind], ['paused', 'blocked']);
   assert.equal(root.fs.requests.length, 0, 'no prompt from the background loop');
@@ -769,9 +772,9 @@ test('a source folder that loses permission before its next batch is blocked alo
   await runner.idle();
   view = snap();
   assert.equal(view.run.state, 'finished');
-  assert.equal(view.run.saved, 10);
-  assert.deepEqual(log.ai.filter((request) => request.productName === 'A').map((request) => request.images.map((image) => image.position)), [[1, 2, 3, 4, 5, 6], [7, 8]], 'already saved images are not sent to AI again');
-  assert.equal(namesIn(resultRoot, a.name).length, 8);
+  assert.equal(view.run.saved, 16);
+  assert.deepEqual(log.ai.filter((request) => request.productName === 'A').map((request) => request.images.map((image) => image.position)), [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [13, 14]], 'already saved images are not sent to AI again');
+  assert.equal(namesIn(resultRoot, a.name).length, 14);
 });
 
 test('start re-checks permission and session and refuses folder names over the backend limit', async () => {

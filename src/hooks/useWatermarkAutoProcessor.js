@@ -18,10 +18,8 @@ import {
   isSameFolder,
   listParentEntries,
   pickDirectory,
-  readOutputImageFile,
   readSourceFile,
   renameChildDirectory,
-  renameOutputImageFile,
   requestWritePermission,
   scanParentFolder,
   scanProductFolder,
@@ -33,7 +31,6 @@ import { getOutputFolderName, prepareFolderNameChanges, validateFolderRenameConf
 import {
   aiCacheKeyOf,
   buildStoreSeoPrompt,
-  collectSavedInspectorItems,
   composeStoreFileBaseName,
   computeProductStoreMatrix,
   createEmptyResultIndex,
@@ -41,8 +38,6 @@ import {
   getUsedNamesForSource,
   putCachedAiSuggestion,
   recordSavedStoreImage,
-  renameIndexedSavedImage,
-  setProductStoreVerified,
   sourceFingerprint,
   storeFolderKeyOf,
 } from '../utils/watermarkAutoStores.js';
@@ -106,8 +101,6 @@ const defaultDeps = {
   inspectResultFolder,
   inspectStoreResultFolders,
   writeResultIndex,
-  readOutputImageFile,
-  renameOutputImageFile,
   listParentEntries,
   renameChildDirectory,
   scanProductFolder,
@@ -157,8 +150,6 @@ export function createAutoRunner(overrides = {}) {
   let indexData = createEmptyResultIndex();
   let indexWriteChain = Promise.resolve();
   let syncSeq = 0;
-  let lastSessionRunId = null;
-  let savedItems = [];
 
   // ── store ──────────────────────────────────────────────────────────
   function emitNow() {
@@ -381,8 +372,6 @@ export function createAutoRunner(overrides = {}) {
       resultPermission,
       customRootNames,
       legacyResultCount: legacyResultMap.size,
-      savedItems,
-      lastSessionRunId,
       support: deps.getSupport(),
     };
   }
@@ -421,28 +410,12 @@ export function createAutoRunner(overrides = {}) {
     return { resultState: 'new', resultImageCount: 0 };
   }
 
-  function rebuildSavedItems() {
-    if (!stores.length) {
-      savedItems = [];
-      return;
-    }
-    const productListWithImages = [...products.values()].map((product) => ({ ...product, images: imagesOf(product) }));
-    savedItems = collectSavedInspectorItems({
-      products: productListWithImages,
-      stores,
-      storeScanMap,
-      indexData,
-      sessionRunId: lastSessionRunId,
-    });
-  }
-
   async function syncResultStates({ autoSelectIds = null, autoSelectAll = false } = {}) {
     const counts = { fresh: 0, partial: 0, processed: 0 };
     const hasAnyRoot = Boolean(resultRoot) || [...customRootsByStoreId.values()].some(Boolean);
     if (!hasAnyRoot) {
       storeScanMap = new Map();
       legacyResultMap = new Map();
-      savedItems = [];
       for (const product of products.values()) {
         const eligible = product.imageIds.length > 0 && !product.nameError;
         const selected = autoSelectAll || autoSelectIds?.has(product.id) ? eligible : product.selected;
@@ -480,7 +453,6 @@ export function createAutoRunner(overrides = {}) {
         const selected = shouldAutoSelect ? (eligible && resultState !== 'processed') : product.selected;
         products.set(product.id, { ...product, resultState, resultImageCount, storeStates, selected });
       }
-      rebuildSavedItems();
       emitNow();
       return counts;
     }
@@ -489,7 +461,6 @@ export function createAutoRunner(overrides = {}) {
     if (disposed || resultRoot !== currentRoot) return counts;
     storeScanMap = new Map();
     legacyResultMap = new Map();
-    savedItems = [];
     for (const product of products.values()) {
       const { resultState, resultImageCount } = computeResultStatus(product, resultMap, true);
       const isTarget = autoSelectAll || !autoSelectIds || autoSelectIds.has(product.id);
@@ -549,13 +520,6 @@ export function createAutoRunner(overrides = {}) {
     return customRootsByStoreId.get(storeId) || resultRoot;
   }
 
-  async function readSavedImageFile(item) {
-    if (!item) return null;
-    const root = getResultRootForStore(item.storeId);
-    if (!root) return null;
-    return deps.readOutputImageFile(root, item.storeFolderCode, item.productFolderName, item.outputName);
-  }
-
   function flushIndexToRoots(roots) {
     const rootList = [...roots].filter(Boolean);
     if (!rootList.length) return indexWriteChain;
@@ -569,144 +533,6 @@ export function createAutoRunner(overrides = {}) {
       }
     });
     return indexWriteChain;
-  }
-
-  async function markProductStoreVerified({ store, storeFolderCode, productFolderName, productName, verified }) {
-    if (isLocked() || disposed) return { ok: false, error: 'Đang chạy xử lý.' };
-    const code = store?.folderCode ?? storeFolderCode;
-    const storeId = store?.id ?? stores.find((s) => s.folderCode.toLowerCase() === String(code).toLowerCase())?.id ?? null;
-    const root = storeId ? getResultRootForStore(storeId) : resultRoot;
-    if (!root) return { ok: false, error: 'Chưa chọn thư mục lưu Result.' };
-    const perm = await deps.getWritePermission(root);
-    if (perm !== 'granted') return { ok: false, error: 'Cần cấp quyền ghi vào nơi lưu Result trước.' };
-
-    const nowIso = new Date(deps.now()).toISOString();
-    setProductStoreVerified(indexData, { store, storeFolderCode: code, productFolderName, productName, verified, now: nowIso });
-    await flushIndexToRoots(new Set([root, resultRoot].filter(Boolean)));
-    for (const product of products.values()) {
-      const productWithImages = { ...product, images: imagesOf(product) };
-      const storeStates = computeProductStoreMatrix(productWithImages, stores, storeScanMap, indexData);
-      const { resultState, resultImageCount } = aggregateStoreResultStatus(product, storeStates, targetStoreIds);
-      products.set(product.id, { ...product, resultState, resultImageCount, storeStates });
-    }
-    rebuildSavedItems();
-    emitNow();
-    return { ok: true };
-  }
-
-  async function renameSavedFile({ storeId, storeFolderCode, productFolderName, sourceFingerprint: fp, oldFileName, newBaseName }) {
-    if (isLocked() || disposed) throw new Error('Không thể đổi tên file khi đang xử lý.');
-    const root = getResultRootForStore(storeId);
-    if (!root) throw new Error('Chưa có quyền truy cập nơi lưu Result.');
-    let perm = await deps.getWritePermission(root);
-    if (perm === 'prompt') perm = await deps.requestWritePermission(root);
-    if (perm !== 'granted') throw new Error('Cần cấp quyền ghi vào nơi lưu Result để đổi tên file.');
-
-    const nextFileName = await deps.renameOutputImageFile(root, storeFolderCode, productFolderName, oldFileName, newBaseName);
-    const nowIso = new Date(deps.now()).toISOString();
-    renameIndexedSavedImage(indexData, {
-      storeFolderCode,
-      productFolderName,
-      fingerprint: fp,
-      oldOutputName: oldFileName,
-      newOutputName: nextFileName,
-      now: nowIso,
-    });
-    await flushIndexToRoots(new Set([root, resultRoot].filter(Boolean)));
-    await syncResultStates();
-    return { ok: true, fileName: nextFileName };
-  }
-
-  /**
-   * Batch renames already-saved files in Result/<Store>/<Product>/ from a validated Excel plan.
-   * Uses a two-phase temp hop inside each folder so swapped names (a <-> b) never collide.
-   */
-  async function batchRenameSavedFiles(changes = []) {
-    if (isLocked() || picking || granting || renaming || disposed) {
-      throw new Error('Đang có thao tác khác. Hãy đợi hoặc dừng lượt chạy trước khi đổi tên hàng loạt.');
-    }
-    if (!changes.length) return { renamed: 0 };
-
-    const rootsToFlush = new Set();
-    for (const change of changes) {
-      const root = getResultRootForStore(change.item.storeId);
-      if (!root) throw new Error(`Chưa có quyền truy cập nơi lưu Result của cửa hàng “${change.item.storeName}”.`);
-      let perm = await deps.getWritePermission(root);
-      if (perm === 'prompt') perm = await deps.requestWritePermission(root);
-      if (perm !== 'granted') {
-        throw new Error(`Cần cấp quyền ghi vào nơi lưu Result của cửa hàng “${change.item.storeName}” để đổi tên hàng loạt.`);
-      }
-      rootsToFlush.add(root);
-    }
-    if (resultRoot) rootsToFlush.add(resultRoot);
-
-    renaming = true;
-    emitNow();
-    try {
-      const byFolder = new Map();
-      for (const change of changes) {
-        const key = `${change.item.storeId}::${change.item.productFolderName.toLowerCase()}`;
-        const list = byFolder.get(key) ?? [];
-        list.push(change);
-        byFolder.set(key, list);
-      }
-
-      const nowIso = new Date(deps.now()).toISOString();
-      let renamed = 0;
-
-      for (const group of byFolder.values()) {
-        const sample = group[0].item;
-        const root = getResultRootForStore(sample.storeId);
-        const currentNames = new Map(group.map((c) => [c.item.id, c.item.outputName]));
-        const sourceSet = new Set(group.map((c) => c.item.outputName.toLowerCase()));
-        const targetSet = new Set(group.map((c) => c.targetFileName.toLowerCase()));
-
-        // Phase 1: move any source file whose name is targeted by another rename in this folder to a temp slug.
-        let hopSeq = 0;
-        for (const change of group) {
-          const srcLower = change.item.outputName.toLowerCase();
-          if (targetSet.has(srcLower) && sourceSet.has(srcLower)) {
-            hopSeq += 1;
-            const tempBase = `wma-tmp-${deps.now()}-${hopSeq}`;
-            const tempName = await deps.renameOutputImageFile(
-              root,
-              sample.storeFolderCode,
-              sample.productFolderName,
-              currentNames.get(change.item.id),
-              tempBase,
-            );
-            currentNames.set(change.item.id, tempName);
-          }
-        }
-
-        // Phase 2: move every file to its final target name and update .zeplao-index.json.
-        for (const change of group) {
-          const finalName = await deps.renameOutputImageFile(
-            root,
-            sample.storeFolderCode,
-            sample.productFolderName,
-            currentNames.get(change.item.id),
-            change.newBaseName,
-          );
-          renameIndexedSavedImage(indexData, {
-            storeFolderCode: sample.storeFolderCode,
-            productFolderName: sample.productFolderName,
-            fingerprint: change.item.sourceFingerprint,
-            oldOutputName: change.item.outputName,
-            newOutputName: finalName,
-            now: nowIso,
-          });
-          renamed += 1;
-        }
-      }
-
-      await flushIndexToRoots(rootsToFlush);
-      await syncResultStates();
-      return { renamed };
-    } finally {
-      renaming = false;
-      emitNow();
-    }
   }
 
   async function addScanned(scan, { permission }) {
@@ -1382,6 +1208,7 @@ export function createAutoRunner(overrides = {}) {
           productName: product.name,
           prompt: config.prompt,
           model: config.model,
+          serviceTier: 'flex',
           images: payload,
           signal: target.controller.signal,
           requestId: deps.newId(),
@@ -1661,6 +1488,7 @@ export function createAutoRunner(overrides = {}) {
           productName: product.name,
           prompt: effectivePrompt,
           model: storeRun.model,
+          serviceTier: 'flex',
           images: payload,
           signal: target.controller.signal,
           requestId: deps.newId(),
@@ -2096,7 +1924,6 @@ export function createAutoRunner(overrides = {}) {
 
     if (isMultiStore) {
       const runUuid = deps.newId();
-      lastSessionRunId = runUuid;
       const allProductDescriptors = [...products.values()].map((product) => ({ ...product, folderName: getOutputFolderName(product) }));
       const onlyMissingImages = config.onlyMissingImages !== false && !onlyImageSet;
 
@@ -2295,10 +2122,6 @@ export function createAutoRunner(overrides = {}) {
     selectMissingForStores,
     getResultRootForStore,
     getIndexData: () => indexData,
-    readSavedImageFile,
-    markProductStoreVerified,
-    renameSavedFile,
-    batchRenameSavedFiles,
     addProductFolder,
     addDroppedFolders,
     addParentFolder,

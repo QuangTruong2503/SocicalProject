@@ -15,15 +15,15 @@ Mẫu dành riêng cho website: [prompt-ai-image-naming.md](prompt-ai-image-nami
 
 ## Dữ liệu ảnh và chi phí
 
-- Ưu tiên ảnh gốc trước khi đóng watermark (logo không che sản phẩm); nếu trình duyệt không đọc được ảnh gốc (ví dụ HEIC) thì dùng ảnh đã xuất. Bản gửi AI là bản sao JPEG cạnh dài ≤ 512px, gửi dạng base64 data URL qua backend với `detail: "low"`. Ảnh xuất cho người dùng không thay đổi. Không gửi blob URL, không lưu ảnh lên storage.
-- Gộp tối đa 6 ảnh/request để dùng chung phần chỉ dẫn, tối đa 2 request song song, tối đa 60 ảnh mỗi lần bấm (bấm lại để xử lý phần còn lại). Sửa tên/áp dụng không gọi API; **Thử lại** chỉ gửi các ảnh chưa có tên.
+- Ưu tiên ảnh gốc trước khi đóng watermark (logo không che sản phẩm); nếu trình duyệt không đọc được ảnh gốc (ví dụ HEIC) thì dùng ảnh đã xuất. Bản gửi AI là bản sao JPEG cạnh dài ≤ 384px (quality `0.7`), gửi dạng base64 data URL qua backend với `detail: "low"`. Ảnh xuất cho người dùng không thay đổi. Không gửi blob URL, không lưu ảnh lên storage.
+- Gộp tối đa 12 ảnh/request để dùng chung phần chỉ dẫn (schema nội bộ dùng khóa gọn `id`/`d`/`r` và local ID `"1".."N"` để giữ ổn định Prompt Cache), tối đa 2 request song song, tối đa 60 ảnh mỗi lần bấm (bấm lại để xử lý phần còn lại). Sửa tên/áp dụng không gọi API; **Thử lại** chỉ gửi các ảnh chưa có tên.
 - Ước tính (tự tính theo công thức patch 32px × hệ số 1.2 trong tài liệu, chưa đo trên tài khoản thật): ~230–310 token/ảnh + phần prompt chia đều, khoảng 400–500 token đầu vào và ~30 token đầu ra mỗi ảnh — khoảng $0.06 cho 1.000 ảnh với `gpt-6-luna`. Hãy đối chiếu trường `usage` trong lần gọi thật đầu tiên.
 
 ## Giới hạn và độ ổn định (server)
 
 | Giới hạn | Giá trị |
 | --- | --- |
-| Ảnh mỗi request | 6 |
+| Ảnh mỗi request | 12 |
 | Data URL mỗi ảnh / body | 450.000 / 3.000.000 ký tự |
 | Tên sản phẩm / prompt | 150 / 10.000 ký tự |
 | Mỗi người dùng trong 10 phút | 40 request, 150 ảnh (mặc định, chỉnh ở /admin/usage) — chỉ tài khoản Free; admin và gói Pro trở lên được miễn |

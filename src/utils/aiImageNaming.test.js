@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   composeSuggestedName,
+  isLegacyDefaultImageNamePrompt,
   matchItemsById,
   renderPromptTemplate,
 } from '../../supabase/functions/suggest-image-names/imageNaming.js';
 import {
+  AI_IMAGE_MAX_DIMENSION,
+  IMAGE_NAME_LIMITS,
   buildFinalFileNames,
   chunkArray,
   extensionForMimeType,
@@ -162,4 +165,10 @@ test('helpers: extension, chunking, bounded concurrency, prompt template', async
   assert.deepEqual(seen.sort(), [1, 2, 3, 4, 5]);
 
   assert.equal(renderPromptTemplate('Tên: {{productName}} / {{ productName }}', 'Kìm'), 'Tên: Kìm / Kìm');
+
+  const legacyPrompt = 'Bạn hỗ trợ đặt tên ảnh sản phẩm chuẩn SEO cho website bán máy móc, dụng cụ và thiết bị công nghiệp.\n1. ĐƠN VỊ ẢNH VÀ ID\n5. ĐẦU RA CHO ỨNG DỤNG\nmọi trường hợp không chắc chắn đều được đánh dấu needsReview.';
+  assert.equal(isLegacyDefaultImageNamePrompt(legacyPrompt), true);
+  assert.equal(isLegacyDefaultImageNamePrompt('Prompt tùy chỉnh của người dùng'), false);
+  assert.equal(AI_IMAGE_MAX_DIMENSION, 384);
+  assert.equal(IMAGE_NAME_LIMITS.maxImagesPerRequest, 12);
 });

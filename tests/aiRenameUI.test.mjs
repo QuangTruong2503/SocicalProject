@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 
 globalThis.FileReader = dom.window.FileReader;
 globalThis.localStorage = dom.window.localStorage;
+globalThis.ResizeObserver ??= class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
 const { default: WatermarkGallery } = await import('../src/components/watermark/WatermarkGallery.jsx');
 const { DEFAULT_IMAGE_NAME_PROMPT } = await import('../src/utils/aiImageNaming.js');
 const { AuthContext } = await import('../src/context/authContext.js');
@@ -151,8 +152,8 @@ test('suggests names by ID, retries only failed images, applies edits, downloads
   assert.equal(call.body.model, 'gpt-6-luna');
   assert.deepEqual(call.body.images.map(({ id, position }) => [id, position]), [['res-1', 1], ['res-2', 2], ['res-3', 3]]);
   assert.ok(call.body.images.every((image) => image.dataUrl.startsWith('data:image/jpeg;base64,')));
-  // The original (no logo) was downscaled to 512px; the exported blob was not touched.
-  assert.deepEqual(globalThis.__aiThumbnailCalls.map((entry) => [entry.source.name, entry.maxDimension]), [['source-1', 512], ['source-2', 512], ['source-3', 512]]);
+  // The original (no logo) was downscaled to 384px; the exported blob was not touched.
+  assert.deepEqual(globalThis.__aiThumbnailCalls.map((entry) => [entry.source.name, entry.maxDimension]), [['source-1', 384], ['source-2', 384], ['source-3', 384]]);
 
   assert.equal(nameInput('res-1').value, 'may-khoan-bosch-gsb-13-re-toan-canh');
   assert.equal(nameInput('res-3').value, 'may-khoan-bosch-gsb-13-re-phu-kien');
@@ -319,8 +320,8 @@ test('rate limit, timeout, network and session errors have specific messages', a
   assert.notEqual(fetchCalls[2].body.requestId, fetchCalls[3].body.requestId);
 });
 
-test('large sets are split into ≤6-image requests with at most 2 in flight', async () => {
-  await render(makeResults(13));
+test('large sets are split into ≤12-image requests with at most 2 in flight', async () => {
+  await render(makeResults(25));
   await openAiDialog();
   let inFlight = 0;
   let peak = 0;
@@ -335,11 +336,11 @@ test('large sets are split into ≤6-image requests with at most 2 in flight', a
   };
   fetchQueue.push(answer, answer, answer);
   await generate();
-  await settle(60);
+  await settle(160);
 
-  assert.deepEqual(fetchCalls.map((call) => call.body.images.length), [6, 6, 1]);
+  assert.deepEqual(fetchCalls.map((call) => call.body.images.length), [12, 12, 1]);
   assert.ok(peak <= 2);
-  assert.equal(button('Áp dụng tên (13)', dialog()).disabled, false);
+  assert.equal(button('Áp dụng tên (25)', dialog()).disabled, false);
 });
 
 test('product name is required; prompt is editable and restorable', async () => {
@@ -367,7 +368,7 @@ test('product name is required; prompt is editable and restorable', async () => 
 });
 
 test('model and prompt survive close/apply and are sent in every batch; controls lock during a run', async () => {
-  await render(makeResults(7));
+  await render(makeResults(13));
   await openAiDialog();
   const customPrompt = 'Mô tả ảnh của {{productName}} theo góc chụp';
   await type(document.getElementById('wm-ai-prompt'), customPrompt);
@@ -394,6 +395,7 @@ test('model and prompt survive close/apply and are sent in every batch; controls
   }), { status: 200 }))));
   fetchQueue.push(deferred, deferred);
   await generate();
+  await settle(80);
   assert.equal(fetchCalls.length, 2);
   assert.equal(document.getElementById('wm-ai-model').disabled, true);
   assert.equal(document.getElementById('wm-ai-prompt').disabled, true);
@@ -620,7 +622,7 @@ test('a profile change (e.g. admin grants Pro) triggers a new server check', asy
 });
 
 test('usage IDs: one aiRunId per click, a new requestId per batch; apply reports kept vs edited AI names', async () => {
-  await render(makeResults(13));
+  await render(makeResults(25));
   await openAiDialog();
   const answer = (init) => {
     const ids = JSON.parse(init.body).images.map((image) => image.id);
@@ -628,7 +630,7 @@ test('usage IDs: one aiRunId per click, a new requestId per batch; apply reports
   };
   fetchQueue.push(answer, answer, answer);
   await generate();
-  await settle(60);
+  await settle(160);
 
   const bodies = fetchCalls.map((call) => call.body);
   assert.equal(bodies.length, 3);
@@ -644,15 +646,15 @@ test('usage IDs: one aiRunId per click, a new requestId per batch; apply reports
   assert.equal(fetchCalls.length, 3, 'reopening the draft is not a new AI call');
   assert.equal(nameInput('res-2').value, 'kim-res-2');
 
-  await click(button('Áp dụng tên (13)', dialog()));
+  await click(button('Áp dụng tên (25)', dialog()));
   assert.equal(fetchCalls.length, 3, 'applying names never calls the API');
-  assert.deepEqual(applyStats, [{ groups: [{ aiRunId: bodies[0].aiRunId, applied: 13, aiUnchanged: 12, edited: 1 }] }]);
+  assert.deepEqual(applyStats, [{ groups: [{ aiRunId: bodies[0].aiRunId, applied: 25, aiUnchanged: 24, edited: 1 }] }]);
 
   // "Tạo lại tất cả" is a new user action: new run, new request IDs.
   await openAiDialog();
   fetchQueue.push(answer, answer, answer);
   await generate();
-  await settle(60);
+  await settle(160);
   const again = fetchCalls.slice(3).map((call) => call.body);
   assert.ok(again.length > 0);
   assert.ok(again.every((body) => body.aiRunId !== bodies[0].aiRunId && !bodies.some((old) => old.requestId === body.requestId)));
@@ -674,12 +676,12 @@ test('the server deduplicating a resend (replay) is shown like a normal answer; 
     [{ code: 'AI_USAGE_PAUSED', message: 'x' }, /đang tạm dừng/],
     [{ code: 'usage_tracking_unavailable', message: 'x' }, /chưa ghi nhận được lượt sử dụng/],
   ]) {
-    await render(makeResults(13));
+    await render(makeResults(25));
     await openAiDialog();
     const failure = respond(error.code === 'AI_QUOTA_EXCEEDED' ? 429 : 503, { error });
     fetchQueue.push(failure, failure);
     await generate();
-    await settle(40);
+    await settle(120);
     assert.match(dialog().textContent, message);
     assert.equal(fetchCalls.length, 2, 'fatal errors stop the remaining batches');
     fetchCalls = [];

@@ -1,7 +1,7 @@
 /**
  * POST /functions/v1/suggest-image-names
  *
- * Body: { productName, prompt?, model?, images: [{ id, position, dataUrl }], requestId?, aiRunId? }  (≤ 6 images)
+ * Body: { productName, prompt?, model?, serviceTier?, images: [{ id, position, dataUrl }], requestId?, aiRunId? }  (≤ 12 images)
  *       or { kind: 'folders', folders: [{ id, name }], prompt?, model?, requestId?, aiRunId? }
  *       requestId: UUID of this batch operation; a resend after a network error
  *       reuses it and never triggers a second provider call. aiRunId groups the
@@ -23,6 +23,7 @@ import {
   IMAGE_ID_PATTERN,
   IMAGE_NAME_LIMITS,
   IMAGE_NAME_MODELS,
+  IMAGE_NAME_SERVICE_TIERS,
   composeSuggestedName,
   matchItemsById,
   renderPromptTemplate,
@@ -32,8 +33,11 @@ import {
   DEFAULT_IMAGE_NAME_MODEL,
   DEFAULT_REASONING_EFFORT,
   UpstreamError,
+  assignLocalImageIds,
   buildOpenAIRequest,
+  buildPromptCacheKey,
   callOpenAI,
+  mapLocalItemsToRealIds,
   parseOpenAIOutput,
 } from './openai.js';
 import {
@@ -233,6 +237,11 @@ export function validatePayload(body) {
   if (model && !IMAGE_NAME_MODELS.some((option) => option.id === model)) {
     throw invalid('Model không được hỗ trợ. Vui lòng chọn model trong danh sách.');
   }
+  if (body.serviceTier != null && typeof body.serviceTier !== 'string') throw invalid('Chế độ xử lý không hợp lệ.');
+  const serviceTier = body.serviceTier?.trim().toLowerCase() || null;
+  if (serviceTier && !IMAGE_NAME_SERVICE_TIERS.includes(serviceTier)) {
+    throw invalid('Chế độ xử lý không được hỗ trợ.');
+  }
   if (body.kind != null && body.kind !== 'folders') throw invalid();
   const folderMode = body.kind === 'folders';
 
@@ -298,7 +307,7 @@ export function validatePayload(body) {
     return { id, position, dataUrl };
   });
 
-  return { productName, prompt, model, images, requestId, aiRunId };
+  return { productName, prompt, model, serviceTier, images, requestId, aiRunId };
 }
 
 /** A refusal decided by ai_usage_begin (already recorded there). */
@@ -459,6 +468,10 @@ export function createSuggestImageNamesHandler({
       if (model === 'gpt-6.2-sol' && reasoningEffort === 'none') {
         reasoningEffort = 'low';
       }
+      const envServiceTier = (getEnv('OPENAI_IMAGE_NAME_SERVICE_TIER') || '').trim().toLowerCase();
+      const flexAllowed = (getEnv('OPENAI_IMAGE_NAME_ALLOW_FLEX') || '').trim().toLowerCase() !== 'false' && envServiceTier !== 'default';
+      const requestedServiceTier = payload.serviceTier || (IMAGE_NAME_SERVICE_TIERS.includes(envServiceTier) ? envServiceTier : 'default');
+      const serviceTier = !folderMode && requestedServiceTier === 'flex' && flexAllowed ? 'flex' : 'default';
 
       // Each attempt is recorded as it happens; a failed write is logged and
       // never causes another provider call.
@@ -483,20 +496,35 @@ export function createSuggestImageNamesHandler({
         let modelItems = null;
         let outputError = null;
         try {
-          const providerRequest = folderMode
-            ? buildFolderNameRequest({ model, reasoningEffort, prompt: payload.prompt, folders: payload.folders })
-            : buildOpenAIRequest({
+          let providerRequest;
+          let realIdByLocalId = null;
+          if (folderMode) {
+            providerRequest = buildFolderNameRequest({ model, reasoningEffort, prompt: payload.prompt, folders: payload.folders });
+          } else {
+            const { localImages, realIdByLocalId: idMap } = assignLocalImageIds(payload.images);
+            realIdByLocalId = idMap;
+            const promptCacheKey = await buildPromptCacheKey({
+              model,
+              imageCount: localImages.length,
+              promptTemplate: payload.prompt,
+            });
+            providerRequest = buildOpenAIRequest({
               model,
               reasoningEffort,
+              serviceTier,
+              promptCacheKey,
               productName: payload.productName,
               userPrompt: renderPromptTemplate(payload.prompt, payload.productName),
-              images: payload.images,
+              images: localImages,
             });
+          }
           const data = await callOpenAI(
             providerRequest,
             { apiKey, fetchImpl, sleep, random, logger, now, onAttemptStart, onAttemptEnd, ...(openAITimeoutMs ? { timeoutMs: openAITimeoutMs } : {}) },
           );
-          modelItems = folderMode ? parseFolderNameOutput(data) : parseOpenAIOutput(data);
+          modelItems = folderMode
+            ? parseFolderNameOutput(data)
+            : mapLocalItemsToRealIds(parseOpenAIOutput(data), realIdByLocalId);
         } catch (error) {
           if (error instanceof UpstreamError && OUTPUT_ERROR_CODES.has(error.code)) {
             logger.warn('[suggest-image-names] unusable model output', { code: error.code });

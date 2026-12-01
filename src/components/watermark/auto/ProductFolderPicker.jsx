@@ -61,10 +61,8 @@ function StoreMatrixRow({ product, stores, selectedStoreIds }) {
         let statusClass = 'is-new';
         let label = `Mới (0/${entry.totalCount})`;
         if (entry.state === 'processed') {
-          statusClass = entry.verifiedAt ? 'is-verified' : 'is-done';
-          label = entry.verifiedAt
-            ? `✓ ${entry.savedCount}/${entry.totalCount} · Đã duyệt`
-            : `✓ ${entry.savedCount}/${entry.totalCount} · Mới lưu`;
+          statusClass = 'is-done';
+          label = `✓ ${entry.savedCount}/${entry.totalCount}`;
         } else if (entry.state === 'partial') {
           statusClass = 'is-partial';
           label = `Thiếu (${entry.savedCount}/${entry.totalCount})`;
@@ -203,20 +201,13 @@ export default function ProductFolderPicker({
   const allSelected = eligible.length > 0 && eligible.every((product) => product.selected);
   const processedProducts = products.filter((product) => product.resultState === 'processed');
   const unprocessedProducts = products.filter((product) => product.resultState !== 'processed');
-  const unverifiedProducts = multiStore
-    ? products.filter((product) => Object.values(product.storeStates ?? {}).some((entry) => entry.unverified))
-    : [];
-  const hasResultDiff = processedProducts.length > 0
-    || products.some((product) => product.resultState === 'partial')
-    || unverifiedProducts.length > 0;
+  const hasResultDiff = processedProducts.length > 0 || products.some((product) => product.resultState === 'partial');
   const activeFilter = hasResultDiff ? listFilter : 'all';
   const visibleProducts = activeFilter === 'processed'
     ? processedProducts
     : activeFilter === 'unprocessed'
       ? unprocessedProducts
-      : activeFilter === 'unverified'
-        ? unverifiedProducts
-        : products;
+      : products;
   const showScopeToggle = selected.length > 0 && selected.length < products.length && typeof onNamingScopeChange === 'function';
   const namingDisabled = locked || picking || granting || renaming;
   const listLocked = namingDisabled || Boolean(namingStatus?.busy);
@@ -389,11 +380,6 @@ export default function ProductFolderPicker({
               <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'unprocessed'} onClick={() => setListFilter('unprocessed')}>
                 {multiStore ? 'Còn thiếu ở CH đang chọn' : 'Chưa xử lý'} <span>{unprocessedProducts.length}</span>
               </button>
-              {multiStore && unverifiedProducts.length > 0 && (
-                <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'unverified'} onClick={() => setListFilter('unverified')}>
-                  Mới lưu (chưa duyệt) <span>{unverifiedProducts.length}</span>
-                </button>
-              )}
               <button type="button" className="wma-filter-btn" aria-pressed={activeFilter === 'processed'} onClick={() => setListFilter('processed')}>
                 {multiStore ? 'Đã xong CH đang chọn' : 'Đã xử lý'} <span>{processedProducts.length}</span>
               </button>

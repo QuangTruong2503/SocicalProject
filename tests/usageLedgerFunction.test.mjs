@@ -22,13 +22,13 @@ const USAGE = {
   total_tokens: 1290,
 };
 
-const requestedIds = (init) => JSON.parse(init.body).text.format.schema.properties.items.items.properties.imageId.enum;
+const requestedIds = (init) => JSON.parse(init.body).text.format.schema.properties.items.items.properties.id.enum;
 
 /** OpenAI 200 answering every requested ID, with usage and provider IDs. */
 function named({ usage = USAGE, model = 'gpt-6-luna-2026-05-01', tier = 'default', delayMs = 0, items } = {}) {
   return async (init) => {
     if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    const answer = items ?? requestedIds(init).map((imageId) => ({ imageId, descriptor: 'toàn cảnh', needsReview: false }));
+    const answer = items ?? requestedIds(init).map((id) => ({ id, d: 'toàn cảnh', r: false }));
     return Response.json({
       id: `resp_${Math.random().toString(36).slice(2, 10)}`,
       model,
@@ -160,7 +160,7 @@ test('usage is kept when the output is unusable; the business result says failed
     [rawOutput({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [] }), 'failed', 'upstream_incomplete'],
     [rawOutput({ status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'no' }] }] }), 'failed', 'upstream_refused'],
     [rawOutput({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'not json' }] }] }), 'failed', 'upstream_invalid_output'],
-    [named({ items: [{ imageId: 'res-1', descriptor: 'mặt trước', needsReview: true }] }), 'partial', 'missing'],
+    [named({ items: [{ id: '1', d: 'mặt trước', r: true }] }), 'partial', 'missing'],
   ];
   const { handler } = createInstance(db, { openai: cases.map(([responder]) => responder) });
   for (const [index, [, status, code]] of cases.entries()) {
@@ -231,7 +231,7 @@ test('same requestId twice (also concurrently) calls OpenAI once; a changed payl
   const conflict = await a.handler(post(batch(1, 2, { productName: 'Sản phẩm khác' })));
   assert.equal(conflict.status, 409);
   assert.equal((await conflict.json()).error.code, 'IDEMPOTENCY_CONFLICT');
-  for (const changed of [{ model: 'gpt-6.2-sol' }, { prompt: 'Prompt mới' }]) {
+  for (const changed of [{ model: 'gpt-6.2-sol' }, { prompt: 'Prompt mới' }, { serviceTier: 'flex' }]) {
     const differentSettings = await a.handler(post(batch(1, 2, changed)));
     assert.equal(differentSettings.status, 409);
     assert.equal((await differentSettings.json()).error.code, 'IDEMPOTENCY_CONFLICT');
@@ -470,4 +470,27 @@ test('pricing: unknown model stays unpriced; a later price change never rewrites
     effective_from: '2026-01-01T00:00:00Z' }), /chỉ thêm được giá mới cho tương lai/);
   const audit = await rows(db, "select action, actor_id from usage_private.config_audit where action = 'price.add' order by id");
   assert.deepEqual(audit.map((a) => [a.action, a.actor_id]), [['price.add', ids.admin], ['price.add', ids.admin]]);
+});
+
+test('flex service tier records half-price flex cost and falls back cleanly on 400 rejection', async (t) => {
+  const db = await createUsageDb(t);
+  const flexRejected = () => Response.json({ error: { code: 'invalid_request_error' } }, { status: 400 });
+  const { handler, calls } = createInstance(db, {
+    openai: [named({ tier: 'flex' }), flexRejected, named({ tier: 'default' })],
+  });
+
+  // 1. Direct flex success → half price (0.0000735000 vs 0.0001470000).
+  assert.equal((await handler(post(batch(1, 2, { serviceTier: 'flex' })))).status, 200);
+  // 2. Flex rejected 400 → immediate retry on default tier; both attempts satisfy SQL constraints.
+  assert.equal((await handler(post(batch(2, 2, { serviceTier: 'flex' })))).status, 200);
+  assert.equal(calls.openai, 3);
+
+  const attempts = await rows(db, `select r.client_request_id, a.attempt_number, a.status, a.retry_reason, a.service_tier, a.cost_status, a.estimated_cost_usd::text as cost
+    from usage_private.ai_usage_attempts a join usage_private.ai_usage_requests r on r.id = a.request_id
+    order by r.client_request_id, a.attempt_number`);
+  assert.deepEqual(attempts, [
+    { client_request_id: uuid(1), attempt_number: 1, status: 'succeeded', retry_reason: null, service_tier: 'flex', cost_status: 'estimated', cost: '0.0000735000' },
+    { client_request_id: uuid(2), attempt_number: 1, status: 'failed', retry_reason: 'server_error', service_tier: null, cost_status: 'unknown', cost: null },
+    { client_request_id: uuid(2), attempt_number: 2, status: 'succeeded', retry_reason: null, service_tier: 'default', cost_status: 'estimated', cost: '0.0001470000' },
+  ]);
 });

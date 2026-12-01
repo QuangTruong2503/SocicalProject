@@ -734,7 +734,7 @@ test('bulk permission shows progress and locks folder actions until native promp
 });
 
 test('stop while AI is working, then resume with the captured configuration; config locked while running', async () => {
-  const folder = makeTree('Máy khoan', imagesSpec(8));
+  const folder = makeTree('Máy khoan', imagesSpec(14));
   picks.push(folder);
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
@@ -762,14 +762,14 @@ test('stop while AI is working, then resume with the captured configuration; con
   await click(button('Dừng'));
   await waitFor(() => /Đã dừng/.test(text()), 'stopped');
   release();
-  assert.equal(resultRoot.file('Result').handle.file('Máy khoan').handle.children.size, 6);
+  assert.equal(resultRoot.file('Result').handle.file('Máy khoan').handle.children.size, 12);
   assert.match(text(), /Còn chờ2/);
 
   // Changing the size now does not change the paused run.
   await select(document.querySelector('.wma-config select'), '800x600');
   await click(button('Tiếp tục phần còn lại (2)'));
   await waitFor(() => /Hoàn tất/.test(document.querySelector('.wma-summary')?.textContent || ''), 'finished');
-  assert.equal(resultRoot.file('Result').handle.file('Máy khoan').handle.children.size, 8);
+  assert.equal(resultRoot.file('Result').handle.file('Máy khoan').handle.children.size, 14);
   assert.ok(globalThis.__autoEngine.renders.every((call) => call.overrides.maxDimension === 0), 'original size kept on resume');
   assert.equal(globalThis.__autoEngine.resizes.length, 0);
   assert.equal(fetchCalls.length, 3);
@@ -888,7 +888,7 @@ test('only admins and Pro+ plans pass the /watermark/auto gate', async () => {
   }
 });
 
-test('team multi-store UI: matrix progress, Store A -> batch C (0 extra AI) & D, inspector verify & inline rename', async () => {
+test('team multi-store UI: matrix progress, Store A -> batch C (0 extra AI) & D', async () => {
   globalThis.__watermarkStores = [
     {
       id: 'st-a', name: 'Cửa hàng A', folder_code: 'CuaHangA', color: '#2563EB',
@@ -960,17 +960,7 @@ test('team multi-store UI: matrix progress, Store A -> batch C (0 extra AI) & D,
     'may-khoan-goc-1-shopd.jpg',
     'may-khoan-goc-2-shopd.jpg',
   ]);
-
-  // SavedProductsInspector shows newly saved products, lets user rename inline and mark verified.
-  await waitFor(() => /Kiểm tra sản phẩm mới lưu/.test(text()) && document.querySelectorAll('.wma-saved-tile').length > 0, 'inspector populated');
-  await click(button('Đổi tên'));
-  const renameInput = document.querySelector('.wma-saved-rename input');
-  assert.ok(renameInput, 'inline rename input shown');
-  await edit(renameInput, 'anh-moi-da-doi-ten');
-  await click(button('Lưu tên'));
-  await waitFor(() => /anh-moi-da-doi-ten\.jpg/.test(text()), 'renamed in inspector');
-  await click(button('Đánh dấu đã duyệt'));
-  await waitFor(() => /Đã duyệt ✓/.test(text()) || /Không có ảnh nào khớp bộ lọc/.test(text()), 'verified persisted');
+  assert.doesNotMatch(text(), /Kiểm tra sản phẩm mới lưu/);
 });
 
 test('admin sees store CRUD controls and can create a new team store profile', async () => {
@@ -1012,7 +1002,7 @@ test('admin sees store CRUD controls and can create a new team store profile', a
   assert.equal(globalThis.__watermarkStores[0].watermark_options.logoPosition, 'bottom-right');
 });
 
-test('Agent/Excel mode runs with 0 API calls (even without AI permission) and supports batch Excel rename of saved files', async () => {
+test('Agent/Excel mode runs with 0 API calls (even without AI permission)', async () => {
   // Deny AI API access to prove Agent/Excel mode works 100% locally without API quota!
   globalThis.__aiAccessRpc = () => ({ data: [], error: null });
   globalThis.__watermarkStores = [

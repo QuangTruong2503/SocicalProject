@@ -5,15 +5,12 @@ import {
   buildAgentExportEntries,
   buildAgentPromptText,
   parseAgentPastedText,
-  prepareSavedBatchRenames,
   resolveImportedImageNames,
   storeColumnHeader,
 } from '../src/utils/watermarkAutoAgentNaming.js';
 import {
   createAgentImageWorkbook,
-  createSavedRenameWorkbook,
   parseAgentImageExcelFile,
-  parseSavedRenameExcelFile,
 } from '../src/utils/watermarkAutoAgentExcel.js';
 import { createAutoRunner } from '../src/hooks/useWatermarkAutoProcessor.js';
 import { imagesSpec, makeTree } from './fixtures/fakeFileSystem.mjs';
@@ -74,10 +71,20 @@ test('Agent Excel roundtrip (shared column & multi-store columns), paste parser,
   });
   assert.equal(entries.length, 2);
 
-  const prompt = buildAgentPromptText({ entries, stores: [STORE_A, STORE_C], userPrompt: 'Tối đa 20 ký tự', multiStoreColumns: true });
-  assert.match(prompt, /Tên mới \[CuaHangA\]/);
-  assert.match(prompt, /Tên mới \[CuaHangC\]/);
-  assert.match(prompt, /Tối đa 20 ký tự/);
+  const prompt = buildAgentPromptText({ entries, stores: [STORE_A, STORE_C], userPrompt: 'PROMPT_API_KHONG_DUOC_XUAT_HIEN', multiStoreColumns: true });
+  assert.match(prompt, /Tên sản phẩm gốc: Bép cắt plasma P80/);
+  assert.match(prompt, /1\. ĐỐI CHIẾU ẢNH VÀ ID/);
+  assert.match(prompt, /p1-1: can-canh-dau-mui-khoan/);
+  assert.doesNotMatch(prompt, /PROMPT_API_KHONG_DUOC_XUAT_HIEN/);
+
+  // Agent descriptor format ("ID: mo-ta-anh" and empty "p1-2:") composes productSlug + descriptor and falls back cleanly.
+  const agentText = 'p1-1: can-canh-dau-bep\np1-2:';
+  const agentParsed = parseAgentPastedText(agentText, entries);
+  const agentResolved = resolveImportedImageNames({ rows: agentParsed, products, stores: [STORE_A, STORE_C] });
+  assert.equal(agentResolved.selectedCovered, 2);
+  assert.equal(agentResolved.previewRows[0].storePreviews[STORE_A.id], 'bep-cat-plasma-p80-can-canh-dau-bep-cha.jpg');
+  assert.equal(agentResolved.previewRows[0].storePreviews[STORE_C.id], 'chc-bep-cat-plasma-p80-can-canh-dau-bep.jpg');
+  assert.equal(agentResolved.previewRows[1].storePreviews[STORE_A.id], 'bep-cat-plasma-p80-002-cha.jpg');
 
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   const headers = XLSX.utils.sheet_to_json(sheet, { header: 1 })[0];
@@ -173,39 +180,4 @@ test('Zero-API multi-store run from Agent Excel + batch rename already-saved fil
   const filesC = [...(await (await resDir.getDirectoryHandle('CuaHangC')).getDirectoryHandle('Bép P80')).children.keys()].sort();
   assert.deepEqual(filesA, ['bep-p80-mat-truoc-cha.jpg', 'bep-p80-tem-so-cha.jpg']);
   assert.deepEqual(filesC, ['chc-bep-p80-mat-truoc.jpg', 'chc-bep-p80-tem-so.jpg']);
-
-  // Now export Saved Rename Excel, swap the two filenames in CuaHangA (a <-> b) and rename one in CuaHangC!
-  const savedItems = runner.getSnapshot().savedItems;
-  assert.equal(savedItems.length, 4);
-  const renameWb = createSavedRenameWorkbook(savedItems);
-  const rSheet = renameWb.Sheets[renameWb.SheetNames[0]];
-  const rows = XLSX.utils.sheet_to_json(rSheet, { header: 1 });
-  const idxA1 = rows.findIndex((r, i) => i > 0 && r[4] === 'bep-p80-mat-truoc-cha.jpg');
-  const idxA2 = rows.findIndex((r, i) => i > 0 && r[4] === 'bep-p80-tem-so-cha.jpg');
-  const idxC1 = rows.findIndex((r, i) => i > 0 && r[4] === 'chc-bep-p80-mat-truoc.jpg');
-
-  // Swap A1 <-> A2 and give C1 a brand new SEO name.
-  rSheet[XLSX.utils.encode_cell({ r: idxA1, c: 5 })] = { t: 's', v: 'bep-p80-tem-so-cha' };
-  rSheet[XLSX.utils.encode_cell({ r: idxA2, c: 5 })] = { t: 's', v: 'bep-p80-mat-truoc-cha' };
-  rSheet[XLSX.utils.encode_cell({ r: idxC1, c: 5 })] = { t: 's', v: 'chc-p80-anh-chinh' };
-
-  const parsedRenames = await parseSavedRenameExcelFile(workbookToFile(renameWb, 'rename.xlsx'));
-  const plan = prepareSavedBatchRenames(parsedRenames, savedItems);
-  assert.equal(plan.length, 3);
-  const batchResult = await runner.batchRenameSavedFiles(plan);
-  assert.equal(batchResult.renamed, 3);
-
-  const filesCAfter = [...(await (await resDir.getDirectoryHandle('CuaHangC')).getDirectoryHandle('Bép P80')).children.keys()].sort();
-  assert.deepEqual(filesCAfter, ['chc-bep-p80-tem-so.jpg', 'chc-p80-anh-chinh.jpg']);
-
-  // Duplicate target names in the same store+product folder must be rejected before renaming anything.
-  const badSheet = createSavedRenameWorkbook(runner.getSnapshot().savedItems);
-  const bSheet = badSheet.Sheets[badSheet.SheetNames[0]];
-  const bRows = XLSX.utils.sheet_to_json(bSheet, { header: 1 });
-  const b1 = bRows.findIndex((r, i) => i > 0 && r[1] === 'Cửa hàng A');
-  const b2 = bRows.findIndex((r, i) => i > b1 && r[1] === 'Cửa hàng A');
-  bSheet[XLSX.utils.encode_cell({ r: b1, c: 5 })] = { t: 's', v: 'trung-ten' };
-  bSheet[XLSX.utils.encode_cell({ r: b2, c: 5 })] = { t: 's', v: 'trung-ten' };
-  const badParsed = await parseSavedRenameExcelFile(workbookToFile(badSheet, 'bad.xlsx'));
-  assert.throws(() => prepareSavedBatchRenames(badParsed, runner.getSnapshot().savedItems), /bị trùng/i);
 });

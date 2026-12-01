@@ -1,6 +1,7 @@
 import {
   DEFAULT_IMAGE_NAME_PROMPT as DEFAULT_PROMPT,
   IMAGE_NAME_LIMITS,
+  isLegacyDefaultImageNamePrompt,
   matchItemsById,
   slugifyFileName,
 } from '../../supabase/functions/suggest-image-names/imageNaming.js';
@@ -18,9 +19,9 @@ export {
 /** Images analysed per click; the rest wait for the next click. Matches the server's per-user window. */
 export const AI_NAMING_RUN_LIMIT = 60;
 export const AI_REQUEST_CONCURRENCY = 2;
-/** Long edge of the copy sent to OpenAI. Fits "low" detail, so each image costs a few hundred tokens. */
-export const AI_IMAGE_MAX_DIMENSION = 512;
-const AI_IMAGE_QUALITY = 0.8;
+/** Long edge of the copy sent to OpenAI (384px = 12×12 32px patches, ~44% fewer vision tokens than 512px). */
+export const AI_IMAGE_MAX_DIMENSION = 384;
+const AI_IMAGE_QUALITY = 0.7;
 
 const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const PROMPT_STORAGE_KEY = 'watermark_ai_naming_prompt';
@@ -29,7 +30,9 @@ const PROMPT_STORAGE_KEY = 'watermark_ai_naming_prompt';
 export function loadSavedImageNamePrompt() {
   try {
     const saved = localStorage.getItem(PROMPT_STORAGE_KEY);
-    if (saved !== null && saved.length <= IMAGE_NAME_LIMITS.maxPromptLength) return saved;
+    if (saved !== null && saved.length <= IMAGE_NAME_LIMITS.maxPromptLength) {
+      return isLegacyDefaultImageNamePrompt(saved) ? DEFAULT_PROMPT : saved;
+    }
   } catch {
     // Storage may be disabled; editing and generating names still work.
   }

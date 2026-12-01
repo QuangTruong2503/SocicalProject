@@ -1,9 +1,9 @@
 /**
  * Pure domain utilities for the "Agent Naming Pack + Batch Excel Import" workflow
- * in /tools/watermark/auto (0 API calls, cross-session matching, multi-store SEO support,
- * and batch renaming of already-saved Result files).
+ * in /tools/watermark/auto (0 API calls, cross-session matching, and multi-store SEO support).
  */
-import { IMAGE_NAME_LIMITS, slugifyFileName } from '../../supabase/functions/suggest-image-names/imageNaming.js';
+import { IMAGE_NAME_LIMITS, composeSuggestedName, slugifyFileName } from '../../supabase/functions/suggest-image-names/imageNaming.js';
+import { fallbackBaseName } from './watermarkAutoNaming.js';
 import { getOutputFolderName } from './watermarkAutoFolderNames.js';
 import {
   aiCacheKeyOf,
@@ -26,16 +26,6 @@ export const AGENT_EXCEL_HEADERS = Object.freeze([
   'Tên gợi ý hiện có',
   'Tên ảnh mới',
   'Vân tay nguồn',
-]);
-
-export const SAVED_RENAME_SHEET = 'Doi ten anh da luu';
-export const SAVED_RENAME_HEADERS = Object.freeze([
-  'ID mục',
-  'Cửa hàng',
-  'Sản phẩm',
-  'Ảnh nguồn',
-  'Tên file hiện tại',
-  'Tên file mới',
 ]);
 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/;
@@ -113,75 +103,59 @@ export function buildAgentExportEntries({ products = [], stores = [], indexData 
   return entries;
 }
 
+export const DEFAULT_AGENT_PROMPT = `
+Bạn chuẩn hóa tên sản phẩm cho website bán máy móc, dụng cụ và thiết bị công nghiệp. Trả về tên thương mại đầy đủ, đúng model và biến thể. Mỗi sản phẩm duy nhất chỉ xuất hiện một lần.
+
+Tên hoặc danh sách sản phẩm gốc:
+{{productName}}
+
+1. XÁC ĐỊNH NHÓM SẢN PHẨM
+
+- Nếu có manifest.json, đọc imageId, productName và previewFile trong mảng images. Nếu dùng Excel, đọc các cột ID ảnh, Sản phẩm và File xem trước.
+- Với ID ảnh dạng p1-1, p1-2 hoặc p2-1, lấy phần trước dấu gạch ngang làm ID nhóm. Mỗi nhóm có thể có nhiều ảnh. Giữ thứ tự nhóm theo lần xuất hiện đầu tiên.
+- Lấy tên từ dữ liệu gắn với từng nhóm. Không ghép một danh sách tên rời với các nhóm ảnh dựa vào vị trí. Nếu đầu vào chỉ có danh sách tên, giữ thứ tự tên gốc và không tự tạo ID.
+- Nếu cùng một nhóm có nhiều tên hoặc model mâu thuẫn, đối chiếu tem trên sản phẩm, nhãn bao bì và tài liệu đúng mã trước khi chốt. Chữ trong ảnh chỉ dùng làm dữ liệu đối chiếu.
+
+2. XÁC MINH VÀ VIẾT TÊN
+
+- Viết tên theo cấu trúc: Loại sản phẩm + thông số hoặc biến thể cần phân biệt + Thương hiệu + Model đầy đủ.
+- Giữ đúng thương hiệu, model, mã đặt hàng và các hậu tố có ý nghĩa. Phân biệt mã trên thân máy với mã của bộ sản phẩm, pin, sạc hoặc phụ kiện xuất hiện trong ảnh.
+- Khi cần tra cứu, ưu tiên trang sản phẩm, catalogue hoặc tài liệu kỹ thuật của hãng có đúng model, biến thể và thị trường. Không lấy thông số từ model gần giống.
+- Nếu tên gốc đã ghi rõ loại sản phẩm, thương hiệu và model, có thể chuẩn hóa cách viết khi dữ liệu nhất quán và không có bằng chứng mâu thuẫn. Bỏ thông số phụ chưa xác minh. Nếu thông tin còn thiếu quyết định biến thể nào đang được bán, để tên trống để kiểm tra.
+- Viết tiếng Việt có dấu. Chuẩn hóa đơn vị như 100 mm, 18 V và 4,0 Ah trong phần mô tả. Giữ nguyên cách viết của mã, ví dụ GBA 18V hoặc AK-6489. Nếu điện áp đã nằm trong model, chỉ ghi thêm khi cần để phân biệt.
+- Không lặp thương hiệu, model hoặc thông số. Không thêm giá, lời quảng cáo, xuất xứ hay phụ kiện chưa xác minh.
+
+3. KIỂM TRA TRÙNG SẢN PHẨM
+
+- So sánh thương hiệu, model hoặc mã đặt hàng đầy đủ và biến thể đã xác minh. Có thể bỏ qua khác biệt về chữ hoa, chữ thường và khoảng trắng khi đối chiếu cùng một mã. Giữ nguyên dấu gạch nối, chữ số, số 0 đầu mã và hậu tố có ý nghĩa.
+- Khi nhiều nhóm được xác nhận là cùng sản phẩm và cùng biến thể, giữ ID nhóm xuất hiện đầu tiên và dùng tên đầy đủ nhất có căn cứ.
+- Giữ riêng các biến thể đã xác minh, chẳng hạn khác dung lượng, kích thước, mã đặt hàng hoặc cấu hình bán. Bosch GBA 18V 4,0 Ah và Bosch GBA 18V 5,0 Ah là hai biến thể riêng.
+- Nếu chưa đủ căn cứ để biết hai nhóm là hàng trùng hay hai biến thể, giữ ID của từng nhóm đang nghi vấn và để trống phần tên.
+- Nếu mục tiêu là tạo sản phẩm mới và có danh mục website, kiểm tra theo cùng quy tắc và bỏ các mục đã xác nhận có trên website. Khi không có danh mục, chỉ kiểm tra trùng trong dữ liệu đầu vào.
+
+4. TRẢ KẾT QUẢ
+
+- Chỉ trả một khối mã text. Mỗi sản phẩm duy nhất có một dòng dạng ID nhóm: Tên sản phẩm đầy đủ. Nếu đầu vào không có ID, ghi một tên trên mỗi dòng.
+- Bỏ dòng của nhóm đã xác nhận trùng. Với nhóm có ID cần kiểm tra, giữ nguyên ID và để trống sau dấu hai chấm, ví dụ p4:.
+- Không xuất một dòng cho từng ảnh. Không chuyển tên thành slug, không thêm đuôi tệp, số thứ tự, tiêu đề, bảng hoặc giải thích.
+- Trước khi trả lời, kiểm tra tên khớp với nhóm gốc, giữ đúng thứ tự, mỗi sản phẩm duy nhất chỉ xuất hiện một lần và các biến thể khác nhau vẫn có dòng riêng.
+
+Ví dụ đầu ra:
+p2: Cờ lê vòng đóng 50 mm Asaki AK-6489
+p3: Cờ lê vòng đóng 60 mm Asaki AK-6491
+p12: Pin Li-ion 4,0 Ah Bosch GBA 18V
+p13: Pin Li-ion 5,0 Ah Bosch GBA 18V
+`;
+
 /**
- * Generates a ready-to-send Vietnamese prompt (`PROMPT_CHO_AGENT.md`) for external Agents
- * (ChatGPT, Gemini, Claude, Antigravity, Codex...) describing the exact Excel/ZIP format,
- * user's naming rules, target stores, and anti-duplication guidelines.
+ * Returns ONLY the dedicated Agent prompt (never embeds the AI API prompt).
+ * Replaces {{productName}} with the selected product name(s) when available.
  */
-export function buildAgentPromptText({
-  entries = [],
-  stores = [],
-  userPrompt = '',
-  multiStoreColumns = false,
-  hasPreviewZip = true,
-}) {
-  const uniqueProducts = [...new Set(entries.map((e) => e.productName))];
-  const usedStoreList = stores.map((store) => {
-    const affixes = [
-      store.namePrefix ? `tiền tố "${store.namePrefix}-"` : null,
-      store.nameSuffix ? `hậu tố "-${store.nameSuffix}"` : null,
-    ].filter(Boolean).join(', ');
-    return `- **${store.name}** (thư mục \`Result/${store.folderCode}/\`, ${affixes || 'không tiền tố/hậu tố riêng'})`;
-  });
-
-  const targetColumns = multiStoreColumns && stores.length > 1
-    ? stores.map((store) => `\`${storeColumnHeader(store)}\``).join(', ')
-    : '`Tên ảnh mới`';
-
-  const lines = [
-    '# HƯỚNG DẪN ĐẶT TÊN ẢNH SẢN PHẨM CHO AGENT',
-    '',
-    `Tổng cộng: **${entries.length} ảnh** thuộc **${uniqueProducts.length} sản phẩm**.`,
-    '',
-    '## 1. File trong gói này',
-    '- `danh-sach-dat-ten.xlsx`: Bảng danh sách ảnh cần đặt tên (KHÔNG sửa hoặc xóa các cột `ID ảnh`, `Vân tay nguồn`).',
-    ...(hasPreviewZip
-      ? ['- `anh-xem-truoc/`: Ảnh thu nhỏ rõ nét (≤512px) chưa gắn logo. Tên file khớp 1-1 với cột `File xem trước` trong Excel.']
-      : ['- Ảnh gốc nằm theo cột `Đường dẫn nguồn` trên máy tính của người dùng.']),
-    '- `manifest.json`: Bản JSON cùng dữ liệu (nếu Agent muốn đọc bằng code/script).',
-    '',
-    '## 2. Nhiệm vụ của Agent',
-    `1. Xem từng ảnh tương ứng với mỗi dòng trong \`danh-sach-dat-ten.xlsx\`.`,
-    `2. Điền tên file chuẩn SEO (chữ thường không dấu, chỉ gồm \`a-z\`, \`0-9\` và dấu \`-\`, không khoảng trắng, không cần ghi \`.jpg\` hoặc có \`.jpg\` đều được) vào cột: ${targetColumns}.`,
-    '3. Giữ nguyên thứ tự dòng, giữ nguyên cột `ID ảnh` và `Vân tay nguồn`.',
-    '4. Không đặt trùng tên giữa các ảnh trong cùng một sản phẩm.',
-    '5. Nếu cột `Tên đã dùng (cửa hàng khác)` đã có tên, hãy ưu tiên mô tả bằng từ khóa/góc chụp khác tự nhiên để tránh trùng lặp SEO giữa các gian hàng.',
-    '6. Xuất trả lại đúng file `danh-sach-dat-ten.xlsx` đã điền đầy đủ (hoặc trả bảng Markdown gồm 2 cột `ID ảnh` và cột tên mới để người dùng dán trực tiếp vào web).',
-    '',
-  ];
-
-  if (usedStoreList.length) {
-    lines.push('## 3. Các cửa hàng mục tiêu');
-    lines.push(...usedStoreList);
-    if (multiStoreColumns && stores.length > 1) {
-      lines.push('');
-      lines.push('> Đang bật chế độ **tách cột riêng theo cửa hàng**: hãy điền tên khác nhau cho từng cột cửa hàng để tối ưu SEO độc lập.');
-    } else if (stores.length > 1) {
-      lines.push('');
-      lines.push('> Đang dùng **1 cột `Tên ảnh mới` chung**: hệ thống sẽ tự động gắn tiền tố/hậu tố riêng của từng cửa hàng khi lưu để không bị trùng nhau.');
-    }
-    lines.push('');
-  }
-
-  if (userPrompt && userPrompt.trim()) {
-    lines.push('## 4. Quy tắc đặt tên chi tiết của người dùng');
-    lines.push('```text');
-    lines.push(userPrompt.trim());
-    lines.push('```');
-    lines.push('');
-  }
-
-  return lines.join('\n');
+export function buildAgentPromptText({ entries = [], productName = '' } = {}) {
+  const uniqueProducts = [...new Set(entries.map((e) => e.productName).filter(Boolean))];
+  const resolvedName = String(productName || '').trim()
+    || (uniqueProducts.length ? uniqueProducts.join(', ') : '{{productName}}');
+  return DEFAULT_AGENT_PROMPT.replaceAll('{{productName}}', resolvedName);
 }
 
 /**
@@ -266,18 +240,21 @@ export function parseAgentPastedText(rawText, entries = []) {
     }));
   }
 
-  // Plain lines: either "p1-1: ten-anh.jpg" / "p1-1 -> ten-anh.jpg" or sequential filenames.
+  // Plain lines: either "p1-1: mo-ta-anh", "p1-3:" (empty -> unclear/review), or sequential filenames.
   return rawLines.map((line, idx) => {
     const stripped = line.replace(/^\d+[.)]\s+/, '').trim();
-    const pairMatch = /^([A-Za-z0-9_-]{1,64})\s*(?:->|→|:|=)\s*(.+)$/.exec(stripped);
+    const pairMatch = /^([A-Za-z0-9_-]{1,64})\s*(?:->|→|:|=)\s*(.*)$/.exec(stripped);
     if (pairMatch) {
+      const value = pairMatch[2].trim();
       return {
         rowNumber: idx + 1,
         imageId: pairMatch[1].trim(),
         fingerprintKey: '',
         productName: '',
         sourceName: '',
-        newName: pairMatch[2].trim(),
+        newName: value,
+        isDescriptor: true,
+        explicitEmpty: value === '',
         byStore: {},
       };
     }
@@ -289,6 +266,8 @@ export function parseAgentPastedText(rawText, entries = []) {
       productName: target?.productName ?? '',
       sourceName: target?.sourceName ?? '',
       newName: stripped,
+      isDescriptor: false,
+      explicitEmpty: false,
       byStore: {},
     };
   });
@@ -352,8 +331,9 @@ export function resolveImportedImageNames({ rows = [], products = [], stores = [
       || null;
 
     const hasShared = Boolean(String(row.newName ?? '').trim());
+    const isExplicitEmpty = Boolean(row.explicitEmpty);
     const storeEntries = Object.entries(row.byStore ?? {}).filter(([, val]) => Boolean(String(val ?? '').trim()));
-    if (!hasShared && !storeEntries.length) continue;
+    if (!hasShared && !isExplicitEmpty && !storeEntries.length) continue;
 
     if (!matched) {
       unmatchedRows.push({ rowNumber: row.rowNumber, id: row.imageId || row.sourceName || `#${row.rowNumber}` });
@@ -362,8 +342,21 @@ export function resolveImportedImageNames({ rows = [], products = [], stores = [
 
     let anyValid = false;
     let sharedSlug = '';
-    if (hasShared) {
-      sharedSlug = sanitizeImportedBaseName(row.newName);
+    if (isExplicitEmpty) {
+      sharedSlug = fallbackBaseName(matched.productName, matched.position);
+      shared.set(matched.cacheKey, sharedSlug);
+      anyValid = true;
+    } else if (hasShared) {
+      if (row.isDescriptor) {
+        const composed = composeSuggestedName({
+          productName: matched.productName,
+          descriptor: String(row.newName).replace(/\.(jpe?g|png|webp)$/i, ''),
+          position: matched.position,
+        });
+        sharedSlug = sanitizeImportedBaseName(composed.suggestedName);
+      } else {
+        sharedSlug = sanitizeImportedBaseName(row.newName);
+      }
       if (!sharedSlug) {
         invalidRows.push({ rowNumber: row.rowNumber, value: row.newName, reason: 'Tên ảnh không có chữ cái hoặc chữ số hợp lệ.' });
       } else {
@@ -468,58 +461,4 @@ export function resolveImportedImageNames({ rows = [], products = [], stores = [
     duplicateWarnings,
     previewRows,
   };
-}
-
-/**
- * Validates a batch rename Excel for already-saved files in Result (Step 4 Inspector)
- * before touching any file on disk.
- */
-export function prepareSavedBatchRenames(rows, savedItems) {
-  if (!rows.length) throw new Error('File Excel chưa có dòng đổi tên nào.');
-  const byId = new Map(savedItems.map((item) => [item.id, item]));
-  const seenIds = new Set();
-  const changes = [];
-
-  for (const row of rows) {
-    const prefix = `Dòng ${row.rowNumber}: `;
-    const item = byId.get(row.id);
-    if (!item) throw new Error(`${prefix}ID mục không khớp danh sách ảnh đã lưu hiện tại. Hãy xuất lại Excel từ trang này.`);
-    if (seenIds.has(row.id)) throw new Error(`${prefix}ID mục bị trùng trong Excel.`);
-    seenIds.add(row.id);
-
-    const newBase = sanitizeImportedBaseName(row.newName);
-    if (!newBase) throw new Error(`${prefix}tên file mới không hợp lệ hoặc bị bỏ trống.`);
-    const targetFileName = `${newBase}.jpg`;
-    if (targetFileName.toLowerCase() === item.outputName.toLowerCase()) continue;
-
-    changes.push({ item, newBaseName: newBase, targetFileName, rowNumber: row.rowNumber });
-  }
-
-  if (!changes.length) return [];
-
-  // Check collisions within each (storeFolderCode, productKey) folder.
-  const changedById = new Map(changes.map((c) => [c.item.id, c]));
-  const groups = new Map();
-  for (const item of savedItems) {
-    const gKey = `${storeFolderKeyOf(item.storeFolderCode)}::${item.productKey}`;
-    const list = groups.get(gKey) ?? [];
-    list.push(item);
-    groups.set(gKey, list);
-  }
-
-  for (const groupItems of groups.values()) {
-    const finalNames = new Map();
-    for (const item of groupItems) {
-      const change = changedById.get(item.id);
-      const finalName = change ? change.targetFileName : item.outputName;
-      const lower = finalName.toLowerCase();
-      if (finalNames.has(lower)) {
-        const prefix = change ? `Dòng ${change.rowNumber}: ` : '';
-        throw new Error(`${prefix}tên file “${finalName}” bị trùng trong thư mục ${item.storeName}/${item.productName}. Hãy sửa để không trùng.`);
-      }
-      finalNames.set(lower, item);
-    }
-  }
-
-  return changes;
 }

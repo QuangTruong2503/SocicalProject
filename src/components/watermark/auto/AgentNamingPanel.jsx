@@ -220,7 +220,7 @@ export default function AgentNamingPanel({
                   rows={6}
                   value={pasteText}
                   onChange={(event) => setPasteText(event.target.value)}
-                  placeholder={'Dán bảng Markdown từ ChatGPT/Gemini/Claude, TSV từ Excel, hoặc danh sách dạng:\np1-1: may-khoan-bosch-mat-truoc\np1-2: may-khoan-bosch-tem-thong-so'}
+                  placeholder={'Dán kết quả từ Agent theo mẫu ID: mo-ta-anh (hoặc bảng Markdown / TSV từ Excel):\np1-1: can-canh-dau-mui-khoan\np1-2: tem-thong-so-tren-than\np1-3:'}
                   aria-label="Nội dung tên ảnh dán từ Agent"
                 />
                 <div className="wma-picker-actions">

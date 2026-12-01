@@ -78,8 +78,11 @@ const waitUnlessAborted = (ms, signal) => new Promise((resolve) => {
  *   signal?: AbortSignal, requestId?: string, aiRunId?: string }} input
  * @returns {Promise<{ data: { items: unknown[], failed: unknown[] } | null, error: string | null, code: string | null, requestId?: string, retryAfterSeconds?: number }>}
  */
-export function requestImageNameSuggestions({ productName, prompt, model, images, signal, requestId, aiRunId }) {
-  return requestNamingSuggestions({ productName, prompt, model, images }, { signal, requestId, aiRunId });
+export function requestImageNameSuggestions({ productName, prompt, model, serviceTier, images, signal, requestId, aiRunId }) {
+  return requestNamingSuggestions(
+    { productName, prompt, model, ...(serviceTier ? { serviceTier } : {}), images },
+    { signal, requestId, aiRunId },
+  );
 }
 
 export function requestFolderNameSuggestions({ folders, prompt, model, signal, requestId, aiRunId }) {

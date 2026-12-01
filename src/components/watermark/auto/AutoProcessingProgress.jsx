@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ProductStatusChip } from './ProductFolderPicker.jsx';
 import { describeRunSummary, imageStatusLabel } from '../../../utils/watermarkAutoNaming.js';
+import { IMAGE_NAME_LIMITS } from '../../../utils/aiImageNaming.js';
 
 const ROWS_PER_PAGE = 100;
 
@@ -104,7 +105,7 @@ export default function AutoProcessingProgress({
         <div>
           <h2 id="wma-step-run">Xử lý và lưu</h2>
           <p>Chèn logo, đặt tên AI, chỉnh kích thước và lưu vào Result/Tên sản phẩm.</p>
-          <p>Tối đa 2 sản phẩm chạy song song, mỗi lượt AI tối đa 6 ảnh cùng sản phẩm.</p>
+          <p>Tối đa 2 sản phẩm chạy song song, mỗi lượt AI tối đa {IMAGE_NAME_LIMITS.maxImagesPerRequest} ảnh cùng sản phẩm.</p>
         </div>
       </header>
 

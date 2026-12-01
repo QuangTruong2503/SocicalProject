@@ -8,8 +8,6 @@ import { saveAs } from './fileSaver.js';
 import {
   AGENT_EXCEL_HEADERS,
   AGENT_EXCEL_SHEET,
-  SAVED_RENAME_HEADERS,
-  SAVED_RENAME_SHEET,
   buildAgentExportEntries,
   buildAgentPromptText,
   parseStoreColumnHeader,
@@ -227,66 +225,6 @@ export async function parseAgentImageExcelFile(file) {
       sourceName: sourceCol >= 0 ? String(row[sourceCol] ?? '').trim() : '',
       newName: nameCol >= 0 ? String(row[nameCol] ?? '').trim() : '',
       byStore,
-    }];
-  });
-}
-
-/** Creates an Excel workbook for batch renaming already-saved files inside Result/<Store>/<Product>/. */
-export function createSavedRenameWorkbook(savedItems) {
-  if (!savedItems?.length) throw new Error('Chưa có ảnh đã lưu nào để xuất Excel đổi tên.');
-  const rows = savedItems.map((item) => [
-    item.id,
-    item.storeName,
-    item.productName,
-    item.sourceName || '',
-    item.outputName,
-    item.outputName.replace(/\.jpg$/i, ''),
-  ]);
-  const sheet = XLSX.utils.aoa_to_sheet([SAVED_RENAME_HEADERS, ...rows]);
-  sheet['!cols'] = [{ wch: 46 }, { wch: 22 }, { wch: 30 }, { wch: 22 }, { wch: 38 }, { wch: 38 }];
-  sheet['!autofilter'] = { ref: sheet['!ref'] };
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, sheet, SAVED_RENAME_SHEET);
-  return workbook;
-}
-
-export function exportSavedRenameExcel(savedItems) {
-  const data = XLSX.write(createSavedRenameWorkbook(savedItems), { type: 'array', bookType: 'xlsx' });
-  saveAs(
-    new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    `Watermark-doi-ten-anh-da-luu-${dateStamp()}.xlsx`,
-  );
-}
-
-export async function parseSavedRenameExcelFile(file) {
-  if (!/\.(xlsx?|csv)$/i.test(file?.name ?? '')) {
-    throw new Error('Vui lòng chọn file Excel (.xlsx, .xls) hoặc .csv.');
-  }
-  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-  const sheet = workbook.Sheets[SAVED_RENAME_SHEET] ?? workbook.Sheets[workbook.SheetNames[0]];
-  if (!sheet?.['!ref']) throw new Error('Không tìm thấy sheet dữ liệu trong Excel.');
-
-  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: true, raw: true });
-  const headers = (rows[0] ?? []).map((val) => String(val ?? '').trim());
-  const idCol = headers.indexOf(SAVED_RENAME_HEADERS[0]);
-  const newCol = headers.indexOf(SAVED_RENAME_HEADERS[5]);
-  if (idCol < 0 || newCol < 0 || headers.lastIndexOf(SAVED_RENAME_HEADERS[0]) !== idCol || headers.lastIndexOf(SAVED_RENAME_HEADERS[5]) !== newCol) {
-    throw new Error('Excel cần có đúng một cột “ID mục” và một cột “Tên file mới”. Hãy dùng file đã xuất từ mục Kiểm tra mới lưu.');
-  }
-
-  const start = XLSX.utils.decode_range(sheet['!ref']).s;
-  return rows.slice(1).flatMap((row, idx) => {
-    if (row.every((cell) => String(cell ?? '').trim() === '')) return [];
-    const rowIndex = start.r + idx + 1;
-    for (const col of [idCol, newCol]) {
-      if (sheet[XLSX.utils.encode_cell({ r: rowIndex, c: start.c + col })]?.f) {
-        throw new Error(`Dòng ${rowIndex + 1}: Không dùng công thức Excel trong cột ID mục hoặc Tên file mới.`);
-      }
-    }
-    return [{
-      id: String(row[idCol] ?? '').trim(),
-      newName: String(row[newCol] ?? '').trim(),
-      rowNumber: rowIndex + 1,
     }];
   });
 }

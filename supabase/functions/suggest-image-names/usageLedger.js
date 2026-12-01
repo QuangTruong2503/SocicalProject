@@ -79,7 +79,7 @@ async function hmacSha256(keyBytes, message) {
  * AI_USAGE_FINGERPRINT_SECRET, or else derived from the OpenAI key (so rotating
  * that key only affects in-flight resends).
  */
-export async function computeFingerprint(getEnv, { productName, prompt, model, images, folders }) {
+export async function computeFingerprint(getEnv, { productName, prompt, model, serviceTier, images, folders }) {
   const dedicated = getEnv('AI_USAGE_FINGERPRINT_SECRET');
   const keyBytes = dedicated
     ? encoder.encode(dedicated)
@@ -87,8 +87,9 @@ export async function computeFingerprint(getEnv, { productName, prompt, model, i
   const canonical = JSON.stringify(folders ? { kind: 'folders', folders, prompt, model } : {
     productName,
     prompt,
-    // Keep old clients' fingerprints stable; a selected model changes the operation.
+    // Keep old clients' fingerprints stable; a selected model or tier changes the operation.
     ...(model ? { model } : {}),
+    ...(serviceTier ? { serviceTier } : {}),
     images: images.map((image) => [image.id, image.position, image.dataUrl]),
   });
   return toHex(await hmacSha256(keyBytes, canonical));
