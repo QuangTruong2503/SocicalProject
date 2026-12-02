@@ -2,8 +2,8 @@ import dayjs from 'dayjs';
 import { formatCurrency } from './numberFormat.js';
 import { numberToVietnamese } from './numberToVietnamese.js';
 import {
-  calculateKnmTotals, finalizeKnmQuotation, knmFileSlug, knmItemVatRate,
-  knmLineAmount, knmStampScale, knmUnitPrice, resolveKnmUnit, resolveValidUntil,
+  calculateKnmTotals, finalizeKnmQuotation, knmItemVatRate, knmLineAmount,
+  knmPdfTitle, knmStampScale, knmUnitPrice, resolveKnmUnit, resolveValidUntil,
 } from './knmQuotation.js';
 
 const MARGIN = 14;
@@ -221,7 +221,7 @@ export async function buildKnmQuotationPdf(company, source) {
 
 export async function exportKnmQuotationToPdf(company, quotation) {
   const pdf = await buildKnmQuotationPdf(company, quotation);
-  const filename = ['Bao-gia', knmFileSlug(quotation.quotationNo), knmFileSlug(quotation.customer?.name)].filter(Boolean).join('-') + '.pdf';
+  const filename = `${knmPdfTitle(quotation)}.pdf`;
   await pdf.save(filename, { returnPromise: true });
   return filename;
 }

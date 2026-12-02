@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateKnmTotals, copyKnmQuotationForNew, createDraftKnmQuotation, finalizeKnmQuotation, isBlankKnmItem,
-  knmEditableSnapshot, knmGrossUnitPrice, knmLineAmount, knmUnitPrice, newKnmItem, normalizeKnmQuotation,
+  knmEditableSnapshot, knmGrossUnitPrice, knmLineAmount, knmPdfTitle, knmUnitPrice, newKnmItem, normalizeKnmQuotation,
   validateKnmQuotation,
 } from './knmQuotation.js';
 import { parseKnmProductRows, parseKnmProductImportFile } from './knmQuotationImport.js';
@@ -184,4 +184,37 @@ test('Tự động chia VAT: đơn giá × số lượng = thành tiền, lines 
     assert.equal(totals.total, typed);
     totals.vatLines.forEach((line) => assert.ok(line.amount >= 0));
   }
+});
+
+test('knmPdfTitle formats Số báo giá + Khách hàng + MST (nếu có)', () => {
+  assert.equal(
+    knmPdfTitle({
+      quotationNo: 'BG-20261202-004',
+      customer: { name: 'Công ty TNHH Đầu Tư Ánh Dương', taxCode: '0314608832' },
+    }),
+    'BG-20261202-004-Cong-ty-TNHH-Dau-Tu-Anh-Duong-0314608832',
+  );
+  assert.equal(
+    knmPdfTitle({
+      quotationNo: 'BG-20261202-004',
+      customer: { name: 'Công ty CP Minh Anh', taxCode: '0314608832-001' },
+    }),
+    'BG-20261202-004-Cong-ty-CP-Minh-Anh-0314608832-001',
+  );
+  assert.equal(
+    knmPdfTitle({
+      quotationNo: 'BG-20261202-004',
+      customer: { name: 'Anh Đạt - Q.1', taxCode: '   ' },
+    }),
+    'BG-20261202-004-Anh-Dat-Q-1',
+  );
+  assert.equal(
+    knmPdfTitle({
+      quotationNo: 'BG-20261202-004',
+      customer: { name: 'Khách lẻ', taxCode: '' },
+    }),
+    'BG-20261202-004-Khach-le',
+  );
+  assert.equal(knmPdfTitle({ quotationNo: '', customer: { name: '', taxCode: '---' } }), 'KNM');
+  assert.equal(knmPdfTitle(undefined), 'KNM');
 });

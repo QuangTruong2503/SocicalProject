@@ -258,5 +258,15 @@ const DIACRITIC_MARKS = new RegExp('[̀-ͯ]', 'g');
 
 export function knmFileSlug(value) {
   return String(value || '').normalize('NFD').replace(DIACRITIC_MARKS, '')
-    .replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/[^a-zA-Z0-9-]+/g, '-').replace(/^-|-$/g, '');
+    .replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/[^a-zA-Z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/** PDF document title / base filename (without .pdf): Số báo giá - Khách hàng - MST (nếu có). */
+export function knmPdfTitle(quotation) {
+  const parts = [
+    knmFileSlug(quotation?.quotationNo),
+    knmFileSlug(quotation?.customer?.name),
+    knmFileSlug(quotation?.customer?.taxCode),
+  ].filter(Boolean);
+  return parts.join('-') || 'KNM';
 }

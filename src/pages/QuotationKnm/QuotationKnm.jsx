@@ -20,7 +20,7 @@ import QuoteLivePreview from './QuoteLivePreview.jsx';
 import { useAuth } from '../../hooks/useAuth.js';
 import {
   calculateKnmTotals, copyKnmQuotationForNew, createDraftKnmQuotation, KNM_DEFAULT_COMPANY, knmEditableSnapshot,
-  normalizeKnmQuotation, validateKnmQuotation,
+  knmPdfTitle, normalizeKnmQuotation, validateKnmQuotation,
 } from '../../utils/knmQuotation.js';
 import { clearLocalKnmAsset, loadCompanyInfo, loadLocalKnmAsset, loadTerms, saveCompanyInfo, saveTerms } from '../../utils/knmStorage.js';
 import {
@@ -352,7 +352,7 @@ export default function QuotationKnm() {
   };
   const print = useReactToPrint({
     contentRef: printRef,
-    documentTitle: `Bao-gia-${quotation.quotationNo || 'KNM'}`,
+    documentTitle: knmPdfTitle(quotation),
     onAfterPrint: finishPrint,
     onPrintError: () => {
       finishPrint();
