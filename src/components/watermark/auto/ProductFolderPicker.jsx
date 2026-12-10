@@ -166,6 +166,7 @@ export default function ProductFolderPicker({
   picking,
   granting,
   renaming,
+  renameProgress = null,
   locked,
   supported,
   excelBusy,
@@ -311,7 +312,13 @@ export default function ProductFolderPicker({
             {namingStatus.completed}/{namingStatus.total} folder có kết quả
           </p>}
           <p className="wma-hint">Khi áp dụng tên mới (từ AI hoặc Excel), công cụ đổi tên cả thư mục gốc bên ngoài Result (khi thêm qua “Chọn thư mục cha”) và dùng cho Result để lần sau tự nhận diện thư mục đã xử lý. Tên trùng với thư mục khác sẽ bị từ chối.</p>
-          {renaming && <p className="wma-hint" role="status">Đang đổi tên thư mục trên máy…</p>}
+          {renaming && (
+            <p className="wma-hint" role="status">
+              {renameProgress?.total > 0
+                ? `Đang đổi tên thư mục trên máy… (${renameProgress.completed}/${renameProgress.total})`
+                : 'Đang đổi tên thư mục trên máy…'}
+            </p>
+          )}
           {excelBusy && !renaming && <p className="wma-hint" role="status">Đang xử lý Excel…</p>}
         </div>
       )}

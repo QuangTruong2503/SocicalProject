@@ -282,3 +282,74 @@ test('inspectResultFolder counts supported images per Result subfolder case-inse
   assert.deepEqual(map.get('trống'), { folderName: 'Trống', imageCount: 0 });
   assert.equal(map.has('file-in-result.jpg'), false);
 });
+
+test('renameChildDirectory moves files without copying when file.move is available, rolls back moves on failure, and falls back on NotSupportedError', async () => {
+  const attachMove = (dir, { failOn = null, notSupportedOn = null, movedLog = null } = {}) => {
+    for (const entry of dir.children.values()) {
+      if (entry.kind === 'directory') {
+        attachMove(entry.handle, { failOn, notSupportedOn, movedLog });
+        continue;
+      }
+      entry.handle.move = async (dstDir, nextName = entry.handle.name) => {
+        if (notSupportedOn?.(entry.handle.name)) throw new DOMException('unsupported', 'NotSupportedError');
+        if (failOn) {
+          const failure = failOn(entry.handle.name, dstDir);
+          if (failure) throw failure;
+        }
+        const current = entry.handle.parent.children.get(entry.handle.name);
+        entry.handle.parent.children.delete(entry.handle.name);
+        entry.handle.parent = dstDir;
+        entry.handle.name = nextName;
+        dstDir.children.set(nextName, current);
+        movedLog?.push(`${dstDir.name}/${nextName}`);
+      };
+    }
+  };
+
+  const root = makeTree('SanPham', {
+    'SP Cu': { 'a.jpg': JPEG, 'b.jpg': JPEG, Sub: { 'c.png': PNG } },
+    'SP Fallback': { 'a.jpg': JPEG, 'b.jpg': JPEG },
+  });
+
+  const movedLog = [];
+  attachMove(root.file('SP Cu').handle, { movedLog });
+  const renamed = await renameChildDirectory(root, 'SP Cu', 'SP Moi');
+  assert.equal(renamed.name, 'SP Moi');
+  assert.equal(root.file('SP Cu'), undefined);
+  assert.equal(root.fs.writes.length, 0, 'no file bytes copied when file.move succeeds');
+  assert.equal(movedLog.length, 3);
+  assert.ok(renamed.file('a.jpg') && renamed.file('b.jpg') && renamed.file('Sub').handle.file('c.png'));
+
+  // Rollback moved files back to source if a later file fails to move.
+  attachMove(renamed, {
+    failOn: (name, dstDir) => (dstDir.name === 'SP Loi' && name === 'b.jpg' ? new DOMException('locked', 'NoModificationAllowedError') : null),
+  });
+  await assert.rejects(() => renameChildDirectory(root, 'SP Moi', 'SP Loi'), /locked/);
+  assert.equal(root.file('SP Loi'), undefined, 'partial destination removed after rollback');
+  assert.ok(renamed.file('a.jpg') && renamed.file('b.jpg'), 'previously moved files returned to source');
+  assert.ok(renamed.file('Sub').handle.file('c.png'), 'nested file remains intact');
+
+  // Fallback to copy when file.move throws NotSupportedError for a file.
+  const fallbackMoved = [];
+  attachMove(root.file('SP Fallback').handle, {
+    notSupportedOn: (name) => name === 'a.jpg',
+    movedLog: fallbackMoved,
+  });
+  const fallbackRenamed = await renameChildDirectory(root, 'SP Fallback', 'SP Sau Fallback');
+  assert.deepEqual(fallbackMoved, ['SP Sau Fallback/b.jpg']);
+  assert.equal(root.fs.writes.length, 1, 'only unsupported file used copy fallback');
+  assert.ok(fallbackRenamed.file('a.jpg') && fallbackRenamed.file('b.jpg'));
+});
+
+test('scanProductFolder with knownImageNames skips redundant header reads while refreshing file handles', async () => {
+  const root = makeTree('SanPham', {
+    'May Khoan': { 'a.jpg': JPEG, 'b.png': PNG, 'broken.jpg': [] },
+  });
+  const folder = root.file('May Khoan').handle;
+  const scan = await scanProductFolder(folder, {
+    relativePath: 'SanPham/May Khoan',
+    knownImageNames: new Set(['a.jpg', 'b.png']),
+  });
+  assert.deepEqual(scan.images.map((image) => image.name), ['a.jpg', 'b.png']);
+  assert.equal(scan.invalid, 1, 'zero-byte file still rejected');
+});

@@ -39,7 +39,20 @@ export async function parseFolderNameFile(file) {
   const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
   const sheet = workbook.Sheets[SHEET_NAME] ?? workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet?.['!ref']) throw new Error('Không tìm thấy sheet dữ liệu trong Excel.');
-  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: true, raw: true });
+  const fullRange = XLSX.utils.decode_range(sheet['!ref']);
+  let maxRow = fullRange.s.r;
+  for (const key of Object.keys(sheet)) {
+    if (key.startsWith('!')) continue;
+    const row = XLSX.utils.decode_cell(key).r;
+    if (row > maxRow && row <= fullRange.e.r) maxRow = row;
+  }
+  const rows = XLSX.utils.sheet_to_json(sheet, {
+    header: 1,
+    defval: '',
+    blankrows: true,
+    raw: true,
+    range: { s: fullRange.s, e: { r: maxRow, c: fullRange.e.c } },
+  });
   const headers = (rows[0] ?? []).map((value) => String(value).trim());
   const idColumn = headers.indexOf(FOLDER_EXCEL_HEADERS[0]);
   const nameColumn = headers.indexOf(FOLDER_EXCEL_HEADERS[3]);
@@ -48,7 +61,7 @@ export async function parseFolderNameFile(file) {
     || headers.lastIndexOf(FOLDER_EXCEL_HEADERS[3]) !== nameColumn) {
     throw new Error('Excel cần có đúng một cột “ID folder” và một cột “Tên folder mới”. Hãy dùng file đã xuất từ trang này.');
   }
-  const start = XLSX.utils.decode_range(sheet['!ref']).s;
+  const start = fullRange.s;
   return rows.slice(1).flatMap((row, index) => {
     if (row.every((value) => String(value).trim() === '')) return [];
     const rowIndex = start.r + index + 1;

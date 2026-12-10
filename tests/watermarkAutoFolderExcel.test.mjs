@@ -85,3 +85,18 @@ test('rejects formulas, missing headers, duplicate headers, empty workbooks and 
   }
   await assert.rejects(parseFolderNameFile({ name: 'data.csv' }), /\.xlsx/);
 });
+
+test('parseFolderNameFile trims inflated trailing sheet ranges while preserving interior row numbers', async () => {
+  const workbook = workbookFrom([
+    FOLDER_EXCEL_HEADERS,
+    [products[0].excelId, 'Cha 1/Máy khoan', 'Máy khoan', 'Tên mới 1'],
+    [],
+    [products[1].excelId, 'Cha 2/Máy khoan', 'Máy khoan', 'Tên mới 2'],
+  ]);
+  workbook.Sheets.Folders['!ref'] = 'A1:D200000';
+  const rows = await parseFolderNameFile(fileFrom(workbook));
+  assert.deepEqual(rows, [
+    { id: products[0].excelId, name: 'Tên mới 1', rowNumber: 2 },
+    { id: products[1].excelId, name: 'Tên mới 2', rowNumber: 4 },
+  ]);
+});

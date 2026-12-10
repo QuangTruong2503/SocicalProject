@@ -323,6 +323,7 @@ export default function WatermarkAuto() {
     picking,
     granting,
     renaming,
+    renameProgress,
     support,
     resultRootName,
     resultPermission,
@@ -923,6 +924,7 @@ export default function WatermarkAuto() {
               picking={picking}
               granting={granting}
               renaming={renaming}
+              renameProgress={renameProgress}
               locked={locked || starting || folderExcelBusy || folderNamingOpen}
               excelBusy={folderExcelBusy}
               excelError={folderExcelMessage}

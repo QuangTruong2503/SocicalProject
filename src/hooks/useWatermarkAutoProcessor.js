@@ -94,6 +94,32 @@ function renderErrorCode(error, outputSize) {
   return /không thể đọc ảnh|quá thời gian/i.test(String(error?.message)) ? 'decode_failed' : 'too_large';
 }
 
+async function runConcurrent(items, concurrency, worker) {
+  if (!items.length) return;
+  let index = 0;
+  let aborted = false;
+  let firstError = null;
+  const count = Math.min(Math.max(1, concurrency), items.length);
+  const runners = Array.from({ length: count }, async () => {
+    while (!aborted) {
+      const current = index;
+      index += 1;
+      if (current >= items.length) return;
+      try {
+        await worker(items[current], current);
+      } catch (error) {
+        if (!aborted) {
+          aborted = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  });
+  await Promise.allSettled(runners);
+  if (firstError) throw firstError;
+}
+
 const defaultDeps = {
   pickDirectory: () => pickDirectory(),
   getWritePermission,
@@ -134,6 +160,7 @@ export function createAutoRunner(overrides = {}) {
   let picking = false;
   let granting = false;
   let renaming = false;
+  let renameProgress = null;
   let disposed = false;
   let snapshot = null;
   let emitTimer = null;
@@ -368,6 +395,7 @@ export function createAutoRunner(overrides = {}) {
       picking,
       granting,
       renaming,
+      renameProgress,
       resultRootName: resultRoot?.name ?? null,
       resultPermission,
       customRootNames,
@@ -874,24 +902,26 @@ export function createAutoRunner(overrides = {}) {
     // Validate all conflicts (duplicates in batch, other products, existing entries on disk) before touching anything.
     validateFolderRenameConflicts(changes, allProducts, parentEntriesByHandle);
 
+    // Group disk renames by parentHandle so chained/swapped renames stay conflict-free.
+    const byParent = new Map();
+    const outputOnlyChanges = [];
+    for (const item of changes) {
+      if (item.product.parentHandle) {
+        const list = byParent.get(item.product.parentHandle) ?? [];
+        list.push(item);
+        byParent.set(item.product.parentHandle, list);
+      } else {
+        outputOnlyChanges.push(item);
+      }
+    }
+    const totalDiskRenames = [...byParent.values()].reduce((sum, items) => sum + items.length, 0);
+
     renaming = true;
+    renameProgress = totalDiskRenames > 0 ? { completed: 0, total: totalDiskRenames } : null;
     emitNow();
     let renamedOnDisk = 0;
     let outputOnly = 0;
     try {
-      // Group disk renames by parentHandle so chained/swapped renames stay conflict-free.
-      const byParent = new Map();
-      const outputOnlyChanges = [];
-      for (const item of changes) {
-        if (item.product.parentHandle) {
-          const list = byParent.get(item.product.parentHandle) ?? [];
-          list.push(item);
-          byParent.set(item.product.parentHandle, list);
-        } else {
-          outputOnlyChanges.push(item);
-        }
-      }
-
       for (const [parentHandle, items] of byParent) {
         const entries = parentEntriesByHandle.get(parentHandle) ?? new Map();
         const usedNames = new Set(entries.keys());
@@ -901,6 +931,7 @@ export function createAutoRunner(overrides = {}) {
         // Phase 1: move any source folder whose name is targeted by another rename (or case-only self-rename) to a temp name.
         const targetedNames = new Set(items.map((item) => item.folderName.toLowerCase()));
         let tempSeq = 0;
+        const tempMoves = [];
         for (const item of items) {
           const sourceKey = item.product.folderName.toLowerCase();
           if (targetedNames.has(sourceKey) && sourceNames.has(sourceKey)) {
@@ -910,23 +941,40 @@ export function createAutoRunner(overrides = {}) {
               tempName = `.wma-rename-${deps.now()}-${tempSeq}`;
             } while (usedNames.has(tempName.toLowerCase()));
             usedNames.add(tempName.toLowerCase());
-            const tempHandle = await deps.renameChildDirectory(parentHandle, currentNames.get(item.product.id), tempName);
-            currentNames.set(item.product.id, tempHandle.name);
+            tempMoves.push({ item, tempName });
           }
         }
+        await runConcurrent(tempMoves, 4, async ({ item, tempName }) => {
+          const tempHandle = await deps.renameChildDirectory(
+            parentHandle,
+            currentNames.get(item.product.id),
+            tempName,
+            { skipConflictCheck: true },
+          );
+          currentNames.set(item.product.id, tempHandle.name);
+        });
 
-        // Phase 2: move each folder to its final target name and immediately refresh its handle & image handles.
-        for (const item of items) {
-          const newHandle = await deps.renameChildDirectory(parentHandle, currentNames.get(item.product.id), item.folderName);
+        // Phase 2: move each folder to its final target name and refresh its handle & image handles.
+        await runConcurrent(items, 4, async (item) => {
+          const newHandle = await deps.renameChildDirectory(
+            parentHandle,
+            currentNames.get(item.product.id),
+            item.folderName,
+            { skipConflictCheck: true },
+          );
           const relativePath = `${parentHandle.name}/${newHandle.name}`;
-          const scan = await deps.scanProductFolder(newHandle, { relativePath });
-          const permission = await deps.getWritePermission(newHandle);
           const current = products.get(item.product.id);
-          if (current) {
-            const imageIds = replaceProductImages(current.id, scan);
+          const knownImageNames = current
+            ? new Set(imagesOf(current).map((image) => image.sourceName.toLowerCase()))
+            : null;
+          const scan = await deps.scanProductFolder(newHandle, { relativePath, knownImageNames });
+          const permission = await deps.getWritePermission(newHandle);
+          const latest = products.get(item.product.id);
+          if (latest) {
+            const imageIds = replaceProductImages(latest.id, scan);
             const eligible = imageIds.length > 0;
-            products.set(current.id, {
-              ...current,
+            products.set(latest.id, {
+              ...latest,
               name: item.name,
               folderName: newHandle.name,
               outputFolderName: null,
@@ -939,11 +987,13 @@ export function createAutoRunner(overrides = {}) {
               nameError: null,
               permission,
               blocked: null,
-              selected: current.selected ? eligible : false,
+              selected: latest.selected ? eligible : false,
             });
           }
           renamedOnDisk += 1;
-        }
+          renameProgress = { completed: renamedOnDisk, total: totalDiskRenames };
+          emit();
+        });
       }
 
       for (const { product, folderName, name } of outputOnlyChanges) {
@@ -982,6 +1032,7 @@ export function createAutoRunner(overrides = {}) {
       return { changed: changes.length, renamedOnDisk, outputOnly };
     } finally {
       renaming = false;
+      renameProgress = null;
       emitNow();
     }
   }

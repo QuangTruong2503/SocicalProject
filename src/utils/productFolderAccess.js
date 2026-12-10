@@ -145,6 +145,32 @@ async function hasImageSignature(file) {
   }
 }
 
+async function runPool(items, concurrency, worker) {
+  if (!items.length) return;
+  let index = 0;
+  let aborted = false;
+  let firstError = null;
+  const count = Math.min(Math.max(1, concurrency), items.length);
+  const runners = Array.from({ length: count }, async () => {
+    while (!aborted) {
+      const current = index;
+      index += 1;
+      if (current >= items.length) return;
+      try {
+        await worker(items[current], current);
+      } catch (error) {
+        if (!aborted) {
+          aborted = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  });
+  await Promise.allSettled(runners);
+  if (firstError) throw firstError;
+}
+
 /**
  * Reads the images directly inside one product folder.
  * @returns {Promise<{
@@ -154,8 +180,9 @@ async function hasImageSignature(file) {
  *   namedHandle: FileSystemDirectoryHandle | null, namedIsFile: boolean,
  * }>}
  */
-export async function scanProductFolder(handle, { relativePath = handle.name } = {}) {
+export async function scanProductFolder(handle, { relativePath = handle.name, knownImageNames = null } = {}) {
   const images = [];
+  const candidates = [];
   let unsupported = 0;
   let invalid = 0;
   let nestedFolders = 0;
@@ -179,17 +206,21 @@ export async function scanProductFolder(handle, { relativePath = handle.name } =
       unsupported += 1;
       continue;
     }
+    candidates.push(entry);
+  }
 
+  await runPool(candidates, 8, async (entry) => {
     let file;
     try {
       file = await entry.getFile();
     } catch {
       invalid += 1;
-      continue;
+      return;
     }
-    if (!file.size || !(await hasImageSignature(file))) {
+    const skipSignature = Boolean(knownImageNames?.has(entry.name.toLowerCase()));
+    if (!file.size || (!skipSignature && !(await hasImageSignature(file)))) {
       invalid += 1;
-      continue;
+      return;
     }
     images.push({
       handle: entry,
@@ -198,7 +229,7 @@ export async function scanProductFolder(handle, { relativePath = handle.name } =
       lastModified: file.lastModified,
       type: file.type || SUPPORTED_IMAGE_TYPES[extensionOf(entry.name)],
     });
-  }
+  });
 
   images.sort((a, b) => naturalCompare(a.name, b.name));
   return { handle, folderName: handle.name, relativePath, images, unsupported, invalid, nestedFolders, namedHandle, namedIsFile };
@@ -236,7 +267,7 @@ export async function scanParentFolder(parentHandle) {
  * directly inside each product subfolder. Returns a Map keyed by lowercase
  * folder name: { folderName, imageCount }.
  */
-export async function inspectResultFolder(resultRoot) {
+export async function inspectResultFolder(resultRoot, { excludeNames = null } = {}) {
   const summary = new Map();
   if (!resultRoot) return summary;
   let resultDir = null;
@@ -252,8 +283,13 @@ export async function inspectResultFolder(resultRoot) {
   }
   if (!resultDir) return summary;
   try {
+    const productDirs = [];
     for await (const productEntry of resultDir.values()) {
       if (productEntry.kind !== 'directory') continue;
+      if (excludeNames?.has(productEntry.name.toLowerCase())) continue;
+      productDirs.push(productEntry);
+    }
+    await runPool(productDirs, 6, async (productEntry) => {
       let imageCount = 0;
       try {
         for await (const fileEntry of productEntry.values()) {
@@ -265,7 +301,7 @@ export async function inspectResultFolder(resultRoot) {
         // Ignore unreadable subfolder; treat as 0 images.
       }
       summary.set(productEntry.name.toLowerCase(), { folderName: productEntry.name, imageCount });
-    }
+    });
   } catch {
     return summary;
   }
@@ -281,34 +317,56 @@ export async function listParentEntries(parentHandle) {
   return entries;
 }
 
-async function copyDirectoryContents(srcDir, dstDir) {
+async function copyFileEntry(entry, dstDir) {
+  const file = await entry.getFile();
+  const dstFile = await dstDir.getFileHandle(entry.name, { create: true });
+  let writable = null;
+  try {
+    writable = await dstFile.createWritable();
+    await writable.write(file);
+    await writable.close();
+  } catch (error) {
+    await writable?.abort?.().catch(() => {});
+    throw error;
+  }
+}
+
+async function moveOrCopyDirectoryContents(srcDir, dstDir, movedFiles) {
+  const files = [];
+  const subDirs = [];
   for await (const entry of srcDir.values()) {
-    if (entry.kind === 'file') {
-      const file = await entry.getFile();
-      const dstFile = await dstDir.getFileHandle(entry.name, { create: true });
-      let writable = null;
+    if (entry.kind === 'file') files.push(entry);
+    else if (entry.kind === 'directory') subDirs.push(entry);
+  }
+
+  await runPool(files, 6, async (entry) => {
+    if (typeof entry.move === 'function') {
       try {
-        writable = await dstFile.createWritable();
-        await writable.write(file);
-        await writable.close();
+        await entry.move(dstDir, entry.name);
+        movedFiles.push({ handle: entry, srcDir, name: entry.name });
+        return;
       } catch (error) {
-        await writable?.abort?.().catch(() => {});
-        throw error;
+        if (error?.name !== 'NotSupportedError' && error?.name !== 'TypeError') {
+          throw error;
+        }
       }
-    } else if (entry.kind === 'directory') {
-      const subDst = await dstDir.getDirectoryHandle(entry.name, { create: true });
-      await copyDirectoryContents(entry, subDst);
     }
+    await copyFileEntry(entry, dstDir);
+  });
+
+  for (const subDir of subDirs) {
+    const subDst = await dstDir.getDirectoryHandle(subDir.name, { create: true });
+    await moveOrCopyDirectoryContents(subDir, subDst, movedFiles);
   }
 }
 
 /**
  * Safely renames a direct child directory `oldName` → `newName` inside `parentHandle`.
- * Uses native `move()` if supported, otherwise copies all files & subfolders into the
- * new directory first and only removes `oldName` after the copy succeeds completely.
- * On any copy error, cleans up the incomplete destination and keeps `oldName` intact.
+ * Uses native directory `move()` if supported, otherwise moves individual files via
+ * `FileSystemFileHandle.move()` (falling back to copy-then-remove per file when
+ * unsupported) and rolls back any moved files on failure.
  */
-export async function renameChildDirectory(parentHandle, oldName, newName) {
+export async function renameChildDirectory(parentHandle, oldName, newName, { skipConflictCheck = false } = {}) {
   if (!parentHandle) throw new FolderAccessError('rename_no_parent', 'Không có quyền truy cập thư mục cha để đổi tên thư mục gốc.');
   if (oldName === newName) return parentHandle.getDirectoryHandle(oldName);
 
@@ -316,7 +374,7 @@ export async function renameChildDirectory(parentHandle, oldName, newName) {
   const caseOnly = oldName.toLowerCase() === newName.toLowerCase();
 
   // Check if another entry already occupies `newName` (case-insensitive) unless it's a case-only rename.
-  if (!caseOnly) {
+  if (!caseOnly && !skipConflictCheck) {
     const existing = await listParentEntries(parentHandle);
     if (existing.has(newName.toLowerCase())) {
       throw new FolderAccessError('rename_conflict', `Thư mục “${newName}” đã tồn tại trên máy.`);
@@ -342,23 +400,32 @@ export async function renameChildDirectory(parentHandle, oldName, newName) {
     while (existing.has(tempName.toLowerCase())) {
       tempName = `.wma-rename-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     }
-    const tempDir = await renameChildDirectory(parentHandle, oldName, tempName);
+    const tempDir = await renameChildDirectory(parentHandle, oldName, tempName, { skipConflictCheck: true });
     try {
-      return await renameChildDirectory(parentHandle, tempDir.name, newName);
+      return await renameChildDirectory(parentHandle, tempDir.name, newName, { skipConflictCheck: true });
     } catch (error) {
       // Best-effort rollback to original name if the second hop fails.
-      await renameChildDirectory(parentHandle, tempDir.name, oldName).catch(() => {});
+      await renameChildDirectory(parentHandle, tempDir.name, oldName, { skipConflictCheck: true }).catch(() => {});
       throw error;
     }
   }
 
-  // Standard safe copy-then-remove fallback.
+  const movedFiles = [];
   let newDir = null;
   try {
     newDir = await parentHandle.getDirectoryHandle(newName, { create: true });
-    await copyDirectoryContents(oldHandle, newDir);
+    await moveOrCopyDirectoryContents(oldHandle, newDir, movedFiles);
   } catch (error) {
-    if (newDir) {
+    let rollbackFailed = false;
+    for (let index = movedFiles.length - 1; index >= 0; index -= 1) {
+      const moved = movedFiles[index];
+      try {
+        await moved.handle.move(moved.srcDir, moved.name);
+      } catch {
+        rollbackFailed = true;
+      }
+    }
+    if (newDir && !rollbackFailed) {
       await parentHandle.removeEntry(newName, { recursive: true }).catch(() => {});
     }
     throw error;
@@ -581,8 +648,11 @@ async function inspectProductSubfolders(containerDir) {
   const summary = new Map();
   if (!containerDir) return summary;
   try {
+    const productDirs = [];
     for await (const productEntry of containerDir.values()) {
-      if (productEntry.kind !== 'directory') continue;
+      if (productEntry.kind === 'directory') productDirs.push(productEntry);
+    }
+    await runPool(productDirs, 6, async (productEntry) => {
       let imageCount = 0;
       const fileNames = new Set();
       const actualNames = new Map();
@@ -604,7 +674,7 @@ async function inspectProductSubfolders(containerDir) {
         fileNames,
         actualNames,
       });
-    }
+    });
   } catch {
     return summary;
   }
@@ -625,11 +695,12 @@ export async function inspectStoreResultFolders(defaultResultRoot, stores = [], 
     if (custom) rootHandles.add(custom);
   }
 
-  // Read index from each distinct root and merge (default root takes precedence for shared aiCache).
+  // Read index from each distinct root in parallel and merge in root order.
   const indexByRoot = new Map();
   const mergedIndex = createEmptyResultIndex();
-  for (const root of rootHandles) {
-    const idx = await readResultIndex(root);
+  const rootList = [...rootHandles];
+  const rootIndexes = await Promise.all(rootList.map(async (root) => [root, await readResultIndex(root)]));
+  for (const [root, idx] of rootIndexes) {
     indexByRoot.set(root, idx);
     Object.assign(mergedIndex.aiCache, idx.aiCache);
     for (const [storeKey, storeRecord] of Object.entries(idx.records ?? {})) {
@@ -640,26 +711,23 @@ export async function inspectStoreResultFolders(defaultResultRoot, stores = [], 
     }
   }
 
-  for (const store of stores) {
+  await Promise.all(stores.map(async (store) => {
     const root = customRootsByStoreId?.get?.(store.id) || defaultResultRoot;
     if (!root) {
       storeScanMap.set(store.id, new Map());
-      continue;
+      return;
     }
     const resultDir = await findChildDirectory(root, COLLECTION_FOLDER_NAME);
     const storeDir = resultDir ? await findChildDirectory(resultDir, store.folderCode) : null;
     const productMap = await inspectProductSubfolders(storeDir);
     storeScanMap.set(store.id, productMap);
-  }
+  }));
 
   // Legacy flat Result/<product> scan (excluding store folder codes so they aren't double-counted).
-  const legacyResultMap = new Map();
+  let legacyResultMap = new Map();
   if (defaultResultRoot) {
     const storeCodes = new Set(stores.map((store) => store.folderCode.toLowerCase()));
-    const flat = await inspectResultFolder(defaultResultRoot);
-    for (const [key, entry] of flat) {
-      if (!storeCodes.has(key)) legacyResultMap.set(key, entry);
-    }
+    legacyResultMap = await inspectResultFolder(defaultResultRoot, { excludeNames: storeCodes });
   }
 
   return { storeScanMap, legacyResultMap, indexData: mergedIndex, indexByRoot };

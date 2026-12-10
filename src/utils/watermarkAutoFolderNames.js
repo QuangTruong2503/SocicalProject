@@ -51,15 +51,21 @@ export function validateFolderRenameConflicts(changes, allProducts, parentEntrie
     seenTargets.set(key, item);
   }
 
+  const finalNameOwners = new Map();
+  for (const other of allProducts) {
+    const otherFinalName = changeById.get(other.id)?.folderName ?? getOutputFolderName(other);
+    const key = otherFinalName.toLowerCase();
+    const list = finalNameOwners.get(key);
+    if (list) list.push({ id: other.id, name: otherFinalName });
+    else finalNameOwners.set(key, [{ id: other.id, name: otherFinalName }]);
+  }
+
   for (const item of changes) {
     const prefix = item.rowNumber ? `Dòng ${item.rowNumber}: ` : '';
     const key = item.folderName.toLowerCase();
-    for (const other of allProducts) {
-      if (other.id === item.product.id) continue;
-      const otherFinalName = changeById.get(other.id)?.folderName ?? getOutputFolderName(other);
-      if (otherFinalName.toLowerCase() === key) {
-        throw new Error(`${prefix}tên folder “${item.folderName}” bị trùng với thư mục sản phẩm “${otherFinalName}” đang có trong danh sách. Hãy chọn tên khác.`);
-      }
+    const conflict = finalNameOwners.get(key)?.find((owner) => owner.id !== item.product.id);
+    if (conflict) {
+      throw new Error(`${prefix}tên folder “${item.folderName}” bị trùng với thư mục sản phẩm “${conflict.name}” đang có trong danh sách. Hãy chọn tên khác.`);
     }
   }
 

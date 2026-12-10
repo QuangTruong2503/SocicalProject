@@ -207,6 +207,45 @@ test('swapped and case-only source folder renames succeed without collision', as
   assert.ok(parent.file('Folder B').handle.file('IMG_1.jpg'));
   assert.equal(parent.file('May Khoan').handle.name, 'May Khoan');
 });
+
+test('applyFolderNames reports renameProgress and lists each parent directory only once', async () => {
+  const parent = makeTree('Cha', {
+    'SP 1': imagesSpec(2),
+    'SP 2': imagesSpec(2),
+    'SP 3': imagesSpec(2),
+  });
+  let listCalls = 0;
+  const origValues = parent.values.bind(parent);
+  parent.values = async function* countValues() {
+    listCalls += 1;
+    yield* origValues();
+  };
+  const { runner, snap } = setup({ picks: [parent] });
+  await runner.addParentFolder();
+  listCalls = 0;
+
+  const progressSnapshots = [];
+  const unsubscribe = runner.subscribe(() => {
+    const s = runner.getSnapshot();
+    if (s.renaming && s.renameProgress) {
+      progressSnapshots.push({ ...s.renameProgress });
+    }
+  });
+
+  const original = snap().products;
+  await runner.applyFolderNames(original.map((product, index) => ({
+    id: product.excelId,
+    name: `San Pham Moi ${index + 1}`,
+    rowNumber: index + 2,
+  })));
+  unsubscribe();
+
+  assert.equal(listCalls, 1, 'parent directory listed once for conflict validation, not per folder');
+  assert.ok(progressSnapshots.some((p) => p.completed === 0 && p.total === 3));
+  assert.ok(progressSnapshots.some((p) => p.completed === 3 && p.total === 3));
+  assert.equal(snap().renaming, false);
+  assert.equal(snap().renameProgress, null);
+});
 const namesIn = (root, name) => [...(resultDir(root, name)?.children.keys() ?? [])].sort();
 const product = (snap, name) => snap().products.find((item) => item.name === name);
 
