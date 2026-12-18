@@ -203,3 +203,56 @@ test('error state offers retry and pagination requests the next range', async ()
   assert.deepEqual(queries.at(-1).range, [50, 99]);
   assert.match(text(), /Trang 2 \/ 3/);
 });
+
+test('a long brand list shows the biggest brands as chips and the rest under "Hãng khác"', async () => {
+  const many = [
+    ...Array.from({ length: 14 }, (_, index) => ({ brand: `Big${String(index).padStart(2, '0')}`, item_count: 1000 - index, latest_price_date: null })),
+    { brand: 'Hồng Ký', item_count: 14, latest_price_date: null },
+    { brand: 'Tanaka', item_count: 3, latest_price_date: null },
+  ];
+  globalThis.__priceRpc = async () => ({ data: many, error: null });
+  await act(async () => { root.unmount(); });
+  root = createRoot(document.querySelector('#root'));
+  await act(async () => {
+    root.render(React.createElement(HelmetProvider, null, React.createElement(MemoryRouter, null, React.createElement(AuthContext.Provider, { value: AUTH }, React.createElement(PriceList)))));
+  });
+  await settle(380);
+
+  const chips = [...document.querySelectorAll('[aria-label="Lọc theo hãng"] > button')].map((item) => item.textContent);
+  assert.equal(chips.length, 1 + 12 + 1, 'Tất cả + 12 chips + Hãng khác');
+  assert.ok(!chips.some((label) => label.startsWith('Tanaka')), 'small brands are not chips');
+  assert.match(text(), /16 hãng/, 'the header still counts every brand');
+
+  const more = button('Hãng khác');
+  assert.match(more.textContent, /4 hãng/);
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  await click(more);
+  const panel = document.querySelector('[role="dialog"][aria-label="Chọn hãng khác"]');
+  assert.ok(panel, 'popover opens');
+  const input = panel.querySelector('input');
+  assert.equal(document.activeElement, input, 'search box gets focus');
+  assert.deepEqual([...panel.querySelectorAll('[data-brand-option]')].map((item) => item.firstChild.textContent), ['Big12', 'Big13', 'Hồng Ký', 'Tanaka']);
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, 'hong ky');
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+  assert.deepEqual([...panel.querySelectorAll('[data-brand-option]')].map((item) => item.firstChild.textContent), ['Hồng Ký'], 'accent-free filter');
+  await act(async () => { input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  await settle(380);
+  assert.equal(document.querySelector('[role="dialog"]'), null, 'Enter picks the first match and closes');
+  assert.deepEqual(queries.at(-1).filters, [['eq', 'is_active', true], ['eq', 'brand', 'Hồng Ký']]);
+  const picked = button('Hồng Ký');
+  assert.equal(picked.getAttribute('aria-pressed'), 'true', 'the menu chip shows the picked brand');
+  assert.equal(document.activeElement, picked);
+
+  await click(picked);
+  await act(async () => { document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+  assert.equal(document.activeElement.textContent, 'Big12988', 'ArrowDown moves from the box into the list');
+  await act(async () => { document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.equal(document.activeElement, picked, 'Escape returns focus to the chip');
+
+  await click(button('Tất cả'));
+  assert.equal(button('Hãng khác').getAttribute('aria-pressed'), 'false');
+});

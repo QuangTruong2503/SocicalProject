@@ -1,0 +1,162 @@
+/* Tab "Đề xuất giá" của /admin/bang-gia — Genesis tokens, indigo only on interactive elements. */
+
+.lastRun {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--space-4);
+}
+
+.table {
+  min-width: 960px;
+}
+
+.up,
+.down {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.up {
+  color: var(--color-success);
+}
+
+.down {
+  color: var(--color-danger, #b91c1c);
+}
+
+.badgeWarn {
+  border-color: var(--color-warning);
+  background: var(--color-warning-soft);
+  color: var(--color-text);
+}
+
+.approve:not(:disabled) {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #fff;
+}
+
+.approve:hover:not(:disabled) {
+  color: #fff;
+  filter: brightness(1.08);
+}
+
+/* ─── Evidence ────────────────────────────────────────────────────────────── */
+.evidenceRow td {
+  padding-top: 0;
+  background: var(--color-nav-hover);
+}
+
+.table tbody tr.evidenceRow:hover {
+  background: transparent;
+}
+
+.evidence {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3) 0;
+  list-style: none;
+}
+
+.evidence > li {
+  display: grid;
+  gap: 4px;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: 13px;
+}
+
+.evidenceHit {
+  border-color: var(--color-primary-border) !important;
+}
+
+.evidenceHead,
+.evidenceLine,
+.evidenceMeta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px var(--space-3);
+}
+
+.evidenceHead,
+.evidenceMeta {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.evidenceMeta {
+  justify-content: flex-start;
+  align-items: center;
+}
+
+.orderId {
+  font-family: var(--font-mono, monospace);
+}
+
+/* ─── Approve dialog ──────────────────────────────────────────────────────── */
+.intro {
+  display: grid;
+  gap: 6px;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.intro p {
+  margin: 0;
+}
+
+.caution {
+  padding-left: 8px;
+  border-left: 3px solid var(--color-warning);
+}
+
+@media (max-width: 640px) {
+  .toolbar {
+    display: grid;
+  }
+
+  .table {
+    min-width: 0;
+  }
+
+  .evidenceRow {
+    margin-top: calc(-1 * var(--space-3));
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+  }
+
+  .evidenceRow td {
+    display: block !important;
+    padding: 0 !important;
+    background: transparent;
+    text-align: left !important;
+  }
+
+  .evidenceRow td::before {
+    content: none !important;
+  }
+
+  .up,
+  .down {
+    display: inline;
+    margin: 0 0 0 6px;
+  }
+}

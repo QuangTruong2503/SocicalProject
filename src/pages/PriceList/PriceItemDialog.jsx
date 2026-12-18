@@ -10,14 +10,20 @@ import styles from './PriceAdmin.module.css';
 /**
  * Add (itemId null) or edit one price list row. Used by /admin/bang-gia and, for admins, /bang-gia.
  * The row is re-read on open so the save carries its latest updated_at (optimistic lock).
+ *
+ * The "Đề xuất giá" tab reuses it: `prefill` overrides form fields after loading, `saveItem`
+ * replaces savePriceItem (same signature and result), `intro` is shown above the form.
  */
-export default function PriceItemDialog({ itemId = null, initialBrand = '', onClose, onSaved }) {
+export default function PriceItemDialog({
+  itemId = null, initialBrand = '', prefill = null, saveItem = savePriceItem, intro = null, submitLabel = '', onClose, onSaved,
+}) {
   const id = useId();
   const [reload, setReload] = useState(0);
   const requestKey = itemId ? `${itemId}:${reload}` : 'new';
   const [state, setState] = useState(() => ({
-    key: itemId ? null : 'new', form: emptyPriceItem(initialBrand), original: null, token: null, error: '',
+    key: itemId ? null : 'new', form: { ...emptyPriceItem(initialBrand), ...prefill }, original: null, token: null, error: '',
   }));
+  const prefillRef = useRef(prefill);
   const [brands, setBrands] = useState([]);
   const [fieldErrors, setFieldErrors] = useState({});
   const [saveError, setSaveError] = useState(null);
@@ -42,7 +48,7 @@ export default function PriceItemDialog({ itemId = null, initialBrand = '', onCl
       setSaveError(null);
       setState(result.error
         ? { key: requestKey, form: emptyPriceItem(), original: null, token: null, error: result.error }
-        : { key: requestKey, form: priceItemToForm(result.data), original: result.data, token: result.data.updated_at, error: '' });
+        : { key: requestKey, form: { ...priceItemToForm(result.data), ...prefillRef.current }, original: result.data, token: result.data.updated_at, error: '' });
     });
     return () => { active = false; };
   }, [itemId, requestKey]);
@@ -68,7 +74,7 @@ export default function PriceItemDialog({ itemId = null, initialBrand = '', onCl
     setBusy(true);
     setSaveError(null);
     try {
-      const result = await savePriceItem(itemId, state.token, item);
+      const result = await saveItem(itemId, state.token, item);
       if (result.error) {
         setSaveError({ message: result.error, conflict: result.code === '40001' });
         return;
@@ -104,6 +110,7 @@ export default function PriceItemDialog({ itemId = null, initialBrand = '', onCl
         <p className={styles.muted} aria-live="polite">Đang tải dữ liệu mới nhất…</p>
       ) : (
         <form className={styles.form} onSubmit={submit} noValidate>
+          {intro}
           <div className={styles.notice}>
             {itemId
               ? original?.is_manual
@@ -226,7 +233,7 @@ export default function PriceItemDialog({ itemId = null, initialBrand = '', onCl
           <div className={styles.dialogActions}>
             <button type="button" className={styles.button} onClick={onClose} disabled={busy}>Hủy</button>
             <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={busy}>
-              {busy ? 'Đang lưu…' : itemId ? 'Lưu thay đổi' : 'Thêm mã'}
+              {busy ? 'Đang lưu…' : submitLabel || (itemId ? 'Lưu thay đổi' : 'Thêm mã')}
             </button>
           </div>
         </form>

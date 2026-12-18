@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link } from 'react-router-dom';
 import { toast } from 'react-toastify';
@@ -7,6 +7,8 @@ import { useAuth } from '../../hooks/useAuth.js';
 import { getLastSync, getPriceBrands, searchPriceList, PRICE_LIST_PAGE_SIZE } from '../../services/priceListService.js';
 import { formatDateTime, formatNumber } from '../../utils/formatters.js';
 import { formatPrice, loadPriceVatRate, PRICE_VAT_RATES, retailText, savePriceVatRate, writeClipboard } from '../../utils/priceListCopy.js';
+import { splitBrands } from '../../utils/priceListBrands.js';
+import BrandMenu from './BrandMenu.jsx';
 import CopyMenu from './CopyMenu.jsx';
 import PriceItemDialog from './PriceItemDialog.jsx';
 import styles from './PriceList.module.css';
@@ -85,6 +87,7 @@ export default function PriceList() {
   }, []);
 
   const totalAll = brands.reduce((sum, item) => sum + item.item_count, 0);
+  const { featured: featuredBrands, others: otherBrands } = useMemo(() => splitBrands(brands), [brands]);
   const pageCount = Math.max(1, Math.ceil(result.total / PRICE_LIST_PAGE_SIZE));
   const firstIndex = result.total === 0 ? 0 : (page - 1) * PRICE_LIST_PAGE_SIZE + 1;
   const lastIndex = Math.min(page * PRICE_LIST_PAGE_SIZE, result.total);
@@ -133,7 +136,7 @@ export default function PriceList() {
           <button type="button" className={styles.chip} aria-pressed={brand === ''} onClick={() => selectBrand('')}>
             Tất cả{totalAll > 0 && <span>{formatNumber(totalAll)}</span>}
           </button>
-          {brands.map((item) => (
+          {featuredBrands.map((item) => (
             <button
               key={item.brand}
               type="button"
@@ -144,6 +147,7 @@ export default function PriceList() {
               {item.brand}<span>{formatNumber(item.item_count)}</span>
             </button>
           ))}
+          <BrandMenu brands={otherBrands} selected={brand} onSelect={selectBrand} />
         </div>
 
         <div className={styles.vatRates} role="group" aria-label="Thuế suất để tính giá chưa VAT">

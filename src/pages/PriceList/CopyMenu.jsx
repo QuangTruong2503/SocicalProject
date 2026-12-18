@@ -1,32 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { FaCopy, FaChevronDown } from 'react-icons/fa6';
 import { priceCopyText, priceRowCopyText } from '../../utils/priceListCopy.js';
+import { placeMenu } from './menuPlacement.js';
 import styles from './PriceList.module.css';
-
-const VIEWPORT_MARGIN = 8;
-const TRIGGER_GAP = 6;
-
-// Place the menu under the trigger (right-aligned) and flip it above when there is no room below.
-// Returns false when the trigger has left the viewport.
-function placeMenu(menu, trigger) {
-  if (!menu || !trigger) return true;
-  const anchor = trigger.getBoundingClientRect();
-  if (anchor.bottom < 0 || anchor.top > window.innerHeight) return false;
-  const width = menu.offsetWidth;
-  const height = menu.offsetHeight;
-  let top = anchor.bottom + TRIGGER_GAP;
-  let placement = 'bottom';
-  if (top + height > window.innerHeight - VIEWPORT_MARGIN && anchor.top - TRIGGER_GAP - height >= VIEWPORT_MARGIN) {
-    top = anchor.top - TRIGGER_GAP - height;
-    placement = 'top';
-  }
-  const left = Math.min(anchor.right - width, window.innerWidth - width - VIEWPORT_MARGIN);
-  menu.style.top = `${Math.round(top)}px`;
-  menu.style.left = `${Math.round(Math.max(VIEWPORT_MARGIN, left))}px`;
-  menu.dataset.placement = placement;
-  menu.dataset.placed = 'true';
-  return true;
-}
 
 function buildEntries(item, rate) {
   return [

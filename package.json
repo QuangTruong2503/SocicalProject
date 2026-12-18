@@ -21,11 +21,12 @@
     "test:watermark-auto": "node --test tests/watermarkAutoFolders.test.mjs tests/watermarkAutoFolderExcel.test.mjs tests/watermarkAutoRender.test.mjs tests/watermarkStoresDatabase.test.mjs && node --import ./tests/aiRenameLoader.mjs --test tests/watermarkAutoRunner.test.mjs tests/watermarkAutoStores.test.mjs tests/watermarkAutoAgentExcel.test.mjs && node --import ./tests/watermarkAutoLoader.mjs --test tests/watermarkAutoUI.test.mjs",
     "test:usage": "node --test tests/usageLedgerDatabase.test.mjs tests/usageLedgerFunction.test.mjs tests/planModelAccessDatabase.test.mjs && node --import ./tests/aiRenameLoader.mjs --test tests/usageTelemetry.test.mjs tests/adminUsageUI.test.mjs",
     "test:avatar-frames": "node --test src/utils/avatarFrames.test.js src/utils/avatarUpload.test.js tests/avatarFramesDatabase.test.mjs tests/avatarFramesAnimatedDatabase.test.mjs tests/avatarFrameInspectFunction.test.mjs && node --import ./tests/avatarFramesLoader.mjs --test tests/avatarFramesUI.test.mjs tests/adminAvatarFramesUI.test.mjs",
-    "test:price-list": "node --test tests/priceListCsv.test.mjs tests/priceListCopy.test.mjs tests/priceListAdmin.test.mjs tests/priceListDatabase.test.mjs tests/priceListAdminDatabase.test.mjs && node --import ./tests/priceListLoader.mjs --test tests/priceListUI.test.mjs tests/adminPriceListUI.test.mjs",
+    "test:price-list": "node --test tests/priceListCsv.test.mjs tests/priceListCopy.test.mjs tests/priceListBrands.test.mjs tests/priceListAdmin.test.mjs tests/priceListDatabase.test.mjs tests/priceListAdminDatabase.test.mjs tests/priceProposals.test.mjs tests/priceProposalsDatabase.test.mjs && node --import ./tests/priceListLoader.mjs --test tests/priceListUI.test.mjs tests/adminPriceListUI.test.mjs tests/priceProposalsUI.test.mjs",
     "test:price-suggestions": "node --test tests/priceListSuggestions.test.mjs && node --import ./tests/priceListLoader.mjs --test tests/productPriceComboboxUI.test.mjs",
     "preview:price-list": "node scripts/previewPriceList.mjs",
     "sync:price-list": "node scripts/sync-price-list.mjs",
-    "test:admin-memory": "node --test src/utils/memoryCardAdmin.test.js tests/adminMemoryCardsDatabase.test.mjs && node --import ./tests/adminMemoryCardsLoader.mjs --test tests/adminMemoryCardsUI.test.mjs"
+    "test:admin-memory": "node --test src/utils/memoryCardAdmin.test.js tests/adminMemoryCardsDatabase.test.mjs && node --import ./tests/adminMemoryCardsLoader.mjs --test tests/adminMemoryCardsUI.test.mjs",
+    "price:proposals": "node scripts/price-proposals.mjs"
   },
   "dependencies": {
     "@marsidev/react-turnstile": "^1.6.1",
