@@ -8,7 +8,7 @@ export const ACTIVE = '11111111-1111-4111-8111-111111111111';
 export const SUSPENDED = '22222222-2222-4222-8222-222222222222';
 export const SUSPENDED_ADMIN = '44444444-4444-4444-8444-444444444444';
 
-const MIGRATIONS = ['20261218030305_price_list.sql', '20261218041755_price_list_admin.sql'];
+const MIGRATIONS = ['20261218030305_price_list.sql', '20261218041755_price_list_admin.sql', '20261218140000_price_list_proposals.sql'];
 const migrations = await Promise.all(MIGRATIONS.map((name) => readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8')));
 
 export const item = (model, overrides = {}) => ({
@@ -17,7 +17,7 @@ export const item = (model, overrides = {}) => ({
   search_text: `makita ${model.toLowerCase()} may ${model.toLowerCase()}`, ...overrides,
 });
 
-/** PGlite with Supabase-like roles, profiles, is_admin/is_active_user and both price list migrations (each applied twice). */
+/** PGlite with Supabase-like roles, profiles, is_admin/is_active_user and every price list migration (each applied twice). */
 export async function setupPriceListDb(t, { withTrgm = true } = {}) {
   const db = new PGlite(withTrgm ? { extensions: { pg_trgm } } : undefined);
   t.after(() => db.close());

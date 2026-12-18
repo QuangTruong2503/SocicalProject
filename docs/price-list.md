@@ -146,3 +146,66 @@ Muốn CSV quản lý lại một dòng, bấm **Theo lại CSV**: lần đồng
 > Đổi hãng, mã hàng (hoặc model khi không có mã hàng) là đổi khóa mà CSV dùng để khớp dòng. Lần đồng bộ sau có thể thêm lại dòng cũ từ CSV; dialog cảnh báo khi bạn đổi khóa.
 
 **Thứ tự triển khai:** chạy migration `20261218041755_price_list_admin.sql` trước, rồi mới dùng script sync mới. Script mới truyền thêm `p_manual_skipped` nên cần hàm `price_list_finish_sync` mới. Script cũ vẫn chạy được với DB mới.
+
+## 6. Đề xuất giá từ nhóm bán hàng (`/admin/bang-gia?tab=de-xuat`)
+
+Cuối ngày, hệ thống tổng hợp giá đã bán trong nhóm lên đơn (Zalo_NoiBo), so với bảng giá và đưa ra đề xuất. Quản trị viên duyệt hoặc bỏ qua ở tab **Đề xuất giá**.
+
+| Thành phần | File |
+|---|---|
+| Migration (3 bảng, RPC import và duyệt) | `supabase/migrations/20261218140000_price_list_proposals.sql` |
+| Quy tắc (VAT, khớp mã, ngưỡng) | `src/utils/priceProposals.js` |
+| Script tổng hợp | `scripts/price-proposals.mjs` (`npm run price:proposals`) |
+| Service và tab | `src/services/priceProposalsService.js`, `src/pages/PriceList/PriceProposalsPanel.jsx` |
+| Móc vào lượt quét cuối ngày | `Documents\Zalo_NoiBo\scripts\hourly.py` (hàm `price_proposals`) |
+| Test | `npm run test:price-list` (JS, PGlite, UI); `python -B -X utf8 tests/test_hourly.py` trong Zalo_NoiBo |
+
+### Luồng
+
+1. Lượt quét theo giờ của Zalo_NoiBo chốt dữ liệu vào `reports/noibo-YYYY-MM-DD.json`.
+2. Lượt chốt đầu tiên **từ 17:00** gọi `node scripts/price-proposals.mjs --date <hôm nay> --json`, mỗi ngày một lần. Lỗi được ghi vào `Zalo_NoiBo\state\price-proposals.json` và không làm hỏng lượt chốt. Đổi giờ bằng biến môi trường `PRICE_PROPOSALS_AFTER` (vd. `18:00`), đổi đường dẫn dự án bằng `SOCICAL_PROJECT_DIR`.
+3. Script đọc báo cáo của **30 ngày** gần nhất, tải bảng giá từ Supabase, rồi gọi RPC `price_proposals_import` (chỉ `service_role`, dùng `SUPABASE_SECRET_KEY` như mục 2).
+4. Admin mở tab **Đề xuất giá**. Bấm **Duyệt** mở dialog sửa mã đã điền sẵn giá đề xuất và ngày giá hôm nay. Có thể sửa lại trước khi lưu. Lưu đi qua `admin_price_list_save`, nên có lịch sử và dòng được đánh dấu **Nhập tay**. Bấm **Bỏ qua** để giữ giá, có thể ghi lý do.
+
+### Chạy tay
+
+```powershell
+npm run price:proposals -- --dry-run
+```
+
+Lệnh này chỉ in thống kê và 20 đề xuất đầu, không ghi gì. Không có khóa Supabase thì nó so với `Zalo_NoiBo\bang-gia.csv`. Bỏ `--dry-run` để gửi thật. Các tham số: `--date YYYY-MM-DD`, `--days 30`, `--reports <thư mục>`, `--json` (in một dòng JSON kết quả). Chạy lại nhiều lần trong ngày vẫn an toàn.
+
+### Quy đổi giá về "gồm VAT"
+
+Bảng giá lưu giá gồm VAT, nên mỗi dòng đã bán được quy đổi theo thứ tự:
+
+1. **Đơn ghi rõ** (`item_price_basis`, vd. "Chưa VAT", `pre_vat`, "Đã VAT 8%"). Giá chưa VAT được nhân (1 + VAT).
+2. **Suy từ tổng tiền**: nếu `total_amount` bằng tổng các dòng (có hoặc không cộng cước) thì giá là gồm VAT. Nếu bằng tổng × (1 + VAT) thì giá là chưa VAT. Nếu tổng tiền không quyết định được, xét ghi chú đơn ("chưa VAT", "đã VAT"). Thuế suất lấy từ ghi chú ("VAT 5%") hoặc `vat_rate`, mặc định 8%.
+3. **Chưa chắc**: còn lại coi là gồm VAT. Đề xuất chỉ dựa trên các dòng loại này được gắn nhãn **VAT chưa chắc**. Phần "Đơn đã bán" hiện thêm giá theo cách hiểu còn lại.
+
+Đơn ghi "Đã VAT và vận chuyển" không được dùng làm căn cứ, vì giá có lẫn cước.
+
+### Khớp mã
+
+Mã trên đơn được viết thường, bỏ dấu và chỉ giữ chữ, số (`KPT-52K` → `kpt52k`). Script so với **mã hàng** trước, rồi tới **model**, kể cả mã đang ngưng bán. Nếu nhiều hãng trùng model, script chọn hãng có tên trong dòng hàng, sau đó ưu tiên mã đang bán. Còn nhiều hơn một mã thì không đề xuất. Mã rỗng hoặc mã ẩn (`[số định danh ẩn]`) bị bỏ qua.
+
+### Khi nào có đề xuất
+
+Bán dưới giá lẻ là bình thường vì chiết khấu tùy khách. Script chỉ đề xuất trong các trường hợp sau, xét trong 30 ngày:
+
+| Lý do | Điều kiện | Giá đề xuất |
+|---|---|---|
+| Bán cao hơn bảng giá | Có đơn bán cao hơn giá bảng quá 0,5% | Trung vị các đơn đó |
+| Lệch giá lặp lại | Từ 2 đơn khác nhau trở lên bán thấp hơn giá bảng từ 5% | Trung vị các đơn đó |
+| Bảng giá chưa có giá | Mã ghi "Liên hệ" hoặc trống giá nhưng đã bán | Trung vị mọi đơn |
+| Mã chưa có trong bảng giá | Không khớp mã nào | Trung vị mọi đơn. Hãng được đoán từ tên, phải kiểm tra lại khi duyệt |
+
+Giá đề xuất làm tròn tới nghìn đồng. Nếu bằng giá bảng thì không đề xuất. Lệch từ 40% trở lên được gắn **Kiểm tra mã**, vì thường là bộ kit, thùng hoặc khớp nhầm mã. Ngưỡng nằm ở đầu `src/utils/priceProposals.js`.
+
+### Trạng thái đề xuất
+
+- **Chờ duyệt**: mỗi mã có tối đa một đề xuất chờ. Lần tổng hợp sau cập nhật đề xuất này tại chỗ.
+- **Đã duyệt / Bỏ qua**: đề xuất chỉ mở lại khi có **đơn bán mới** sau lúc xử lý.
+- **Tự đóng**: lần tổng hợp sau không còn đủ điều kiện, ví dụ CSV đã sửa giá hoặc đơn đã ra khỏi 30 ngày. Lần chạy không đọc được dòng nào thì không đóng gì.
+
+**Thứ tự triển khai:** chạy migration `20261218140000_price_list_proposals.sql` (sau 2 migration ở trên), rồi chạy `npm run price:proposals` một lần để kiểm tra. Từ đó, lượt quét 17:00 của Zalo_NoiBo tự chạy script này.

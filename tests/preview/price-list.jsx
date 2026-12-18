@@ -20,6 +20,12 @@ const items = (await (await fetch('/__price-list-items.json')).json()).map((row)
   ...row, is_active: true, is_manual: false, manual_at: null, last_sync_id: 'preview', updated_at: initialStamp,
 }));
 const changes = [];
+// Proposals computed by scripts/previewPriceList.mjs from the NoiBo reports (ids match `items`).
+const proposalData = await (await fetch('/__price-proposals.json')).json();
+const proposals = proposalData.candidates.map((candidate, index) => ({
+  ...candidate, id: index + 1, status: 'open', decided_by_name: null, decided_at: null, decision_note: null, applied_item_id: null, updated_at: initialStamp,
+}));
+const proposalRun = { id: 1, ...proposalData.run, candidates: proposals.length, opened: proposals.length, refreshed: 0, reopened: 0, superseded: 0, created_at: initialStamp };
 let nextItemId = items.length + 1;
 let nextChangeId = 1;
 const unescapeIlike = (pattern) => pattern.slice(1, -1).replace(/\\(.)/g, '$1');
@@ -93,11 +99,59 @@ globalThis.__priceRpc = async (name, args = {}) => {
     }
     return { data: publicRow(row), error: null };
   }
+  if (name.startsWith('admin_price_proposal_')) {
+    const proposal = proposals.find((row) => row.id === args.p_id);
+    if (!proposal) return fail('P0002', 'Không tìm thấy đề xuất này.');
+    if (name === 'admin_price_proposal_observations') {
+      return {
+        data: proposalData.observations
+          .filter((obs) => proposal.evidence_keys.includes(obs.source_key)
+            || (proposal.kind === 'update' ? obs.matched_item_id === proposal.item_id : obs.match_status === 'unmatched' && obs.code_norm === proposal.code_norm))
+          .map((obs) => ({ ...obs, evidence: proposal.evidence_keys.includes(obs.source_key) }))
+          .sort((a, b) => compare(b.sale_date, a.sale_date)),
+        error: null,
+      };
+    }
+    if (proposal.status !== 'open') return fail('55000', 'Đề xuất này đã được xử lý.');
+    const decide = (status, extra = {}) => Object.assign(proposal, { status, decided_by_name: 'Quản trị (preview)', decided_at: new Date().toISOString(), ...extra });
+    if (name === 'admin_price_proposal_reject') {
+      decide('rejected', { decision_note: args.p_note || null });
+      return { data: proposal, error: null };
+    }
+    if (name === 'admin_price_proposal_approve') {
+      const saved = await globalThis.__priceRpc('admin_price_list_save', {
+        p_id: proposal.kind === 'update' ? proposal.item_id : null,
+        p_expected_updated_at: proposal.kind === 'update' ? args.p_expected_updated_at : null,
+        p_item: args.p_item,
+      });
+      if (saved.error) return saved;
+      decide('approved', { applied_item_id: saved.data.id });
+      return { data: { proposal, item: saved.data }, error: null };
+    }
+  }
   throw new Error(`Unexpected RPC ${name}`);
 };
 
 globalThis.__priceTable = async (args) => {
   await delay();
+  if (args.table === 'price_proposal_runs') return { data: proposalRun, error: null };
+  if (args.table === 'price_list_proposals') {
+    let list = proposals;
+    for (const [op, key, value] of args.filters) {
+      if (op === 'eq') list = list.filter((row) => row[key] === value);
+      if (op === 'neq') list = list.filter((row) => row[key] !== value);
+    }
+    if (args.options?.head) return { data: null, count: list.length, error: null };
+    list = [...list].sort((a, b) => {
+      for (const [key, ascending] of args.orders) {
+        const order = compare(a[key] ?? '', b[key] ?? '') * (ascending === false ? -1 : 1);
+        if (order) return order;
+      }
+      return 0;
+    });
+    const [from, to] = args.range || [0, list.length - 1];
+    return { data: list.slice(from, to + 1), count: list.length, error: null };
+  }
   if (args.table === 'price_list_syncs') {
     return { data: { id: 'preview', total_rows: items.length, inserted: items.length, updated: 0, deactivated: 0, finished_at: initialStamp }, error: null };
   }

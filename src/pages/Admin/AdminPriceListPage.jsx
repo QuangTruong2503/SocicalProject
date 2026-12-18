@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import {
   FaArrowUpRightFromSquare, FaClockRotateLeft, FaEye, FaEyeSlash, FaMagnifyingGlass, FaPen, FaPlus, FaRotateLeft, FaRotateRight, FaXmark,
@@ -9,10 +9,12 @@ import ConfirmDialog from '../../components/dialog/ConfirmDialog.jsx';
 import {
   adminSearchPriceItems, ADMIN_PRICE_PAGE_SIZE, getAdminPriceBrands, releasePriceItem, setPriceItemActive,
 } from '../../services/priceListAdminService.js';
+import { countOpenProposals } from '../../services/priceProposalsService.js';
 import { formatDateTime, formatNumber } from '../../utils/formatters.js';
 import { formatPrice, retailText } from '../../utils/priceListCopy.js';
 import PriceItemDialog from '../PriceList/PriceItemDialog.jsx';
 import PriceHistoryDrawer from '../PriceList/PriceHistoryDrawer.jsx';
+import PriceProposalsPanel from '../PriceList/PriceProposalsPanel.jsx';
 import { Pagination } from './AdminTableParts.jsx';
 import adminStyles from './Admin.module.css';
 import listStyles from '../PriceList/PriceList.module.css';
@@ -20,6 +22,8 @@ import styles from '../PriceList/PriceAdmin.module.css';
 
 const SEARCH_DEBOUNCE_MS = 300;
 const STATUS_LABELS = { all: 'Tất cả', active: 'Đang bán', inactive: 'Ngưng bán', manual: 'Nhập tay' };
+/** ?tab=de-xuat opens the proposals tab (linkable from the NoiBo summary). */
+const PROPOSALS_TAB = 'de-xuat';
 
 function formatPriceDate(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value || '');
@@ -41,6 +45,9 @@ export default function AdminPriceListPage() {
   const [historyItem, setHistoryItem] = useState(null);
   const [confirm, setConfirm] = useState(null); // { kind: 'deactivate' | 'release', item }
   const [busyId, setBusyId] = useState(null);
+  const [params, setParams] = useSearchParams();
+  const view = params.get('tab') === PROPOSALS_TAB ? 'proposals' : 'list';
+  const [openProposals, setOpenProposals] = useState(null);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -72,7 +79,20 @@ export default function AdminPriceListPage() {
     return () => { active = false; };
   }, [search, brand, status, page, requestKey]);
 
+  useEffect(() => {
+    let active = true;
+    countOpenProposals().then((next) => {
+      if (active && !next.error) setOpenProposals(next.data);
+    });
+    return () => { active = false; };
+  }, [reloadToken]);
+
   const reload = useCallback(() => setReloadToken((value) => value + 1), []);
+  const showView = (next) => {
+    const nextParams = new URLSearchParams(params);
+    if (next === 'proposals') nextParams.set('tab', PROPOSALS_TAB); else nextParams.delete('tab');
+    setParams(nextParams, { replace: true });
+  };
   const filter = (setter) => (value) => {
     setter(value);
     setPage(0);
@@ -114,11 +134,23 @@ export default function AdminPriceListPage() {
         <div><span>QUẢN TRỊ HỆ THỐNG</span><h1>BẢNG GIÁ</h1></div>
         <div className={adminStyles.headerActions}>
           <Link to="/bang-gia" className={adminStyles.actionButton}><FaArrowUpRightFromSquare aria-hidden="true" />Trang tra cứu</Link>
-          <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => setEditing({ id: null })}>
-            <FaPlus aria-hidden="true" /> Thêm mã
-          </button>
+          {view === 'list' && (
+            <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => setEditing({ id: null })}>
+              <FaPlus aria-hidden="true" /> Thêm mã
+            </button>
+          )}
         </div>
       </header>
+
+      <div className={styles.tabs} role="tablist" aria-label="Bảng giá">
+        <button type="button" role="tab" className={styles.tab} aria-selected={view === 'list'} onClick={() => showView('list')}>Bảng giá</button>
+        <button type="button" role="tab" className={styles.tab} aria-selected={view === 'proposals'} onClick={() => showView('proposals')}>
+          Đề xuất giá{openProposals > 0 && <span>{formatNumber(openProposals)}</span>}
+        </button>
+      </div>
+
+      {view === 'proposals' ? <PriceProposalsPanel onChanged={reload} /> : (
+      <>
 
       <p className={styles.muted}>
         Mã sửa hoặc thêm ở đây được đánh dấu <strong>Nhập tay</strong>: đồng bộ CSV (Cap_Nhat_Bang_Gia.bat) không ghi đè và không ngưng bán.
@@ -254,6 +286,8 @@ export default function AdminPriceListPage() {
 
       {!error && (
         <Pagination page={page} pageSize={ADMIN_PRICE_PAGE_SIZE} totalCount={result.total} disabled={loading} onPageChange={setPage} />
+      )}
+      </>
       )}
 
       {editing && (
