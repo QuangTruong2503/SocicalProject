@@ -171,6 +171,9 @@ img.logoBadge{background:#fff;border:1px solid var(--knm-border)}
 .dragHandle:active{cursor:grabbing}
 .rowDragging{opacity:.45}
 .rowDragOver{box-shadow:inset 0 2px 0 var(--knm-brand)}
+.rowAutoFilled td{animation:knmRowFill .95s ease-out}
+@keyframes knmRowFill{0%{background:var(--knm-brand-soft)}100%{background:transparent}}
+@media(prefers-reduced-motion:reduce){.rowAutoFilled td{animation:none}}
 .money{text-align:right;font-weight:700;white-space:nowrap}
 .rowActions{display:flex;flex-direction:column;gap:6px}
 .rowActions button{border:1px solid var(--knm-border);background:var(--knm-card);border-radius: 6px;padding:6px;cursor:pointer;color:var(--knm-muted);display:inline-flex;align-items:center;justify-content:center}

@@ -10,6 +10,7 @@ import {
   FaLink,
   FaRegCircle,
   FaShieldHalved,
+  FaTags,
 } from 'react-icons/fa6';
 import { useAuth } from '../../hooks/useAuth.js';
 import { getMyDashboardSummary } from '../../services/dashboardService.js';
@@ -98,6 +99,7 @@ export default function OverviewSection({ refreshToken }) {
     { to: '/tools/watermark', label: 'Watermark', desc: 'Đóng dấu ảnh hàng loạt', icon: FaDroplet },
     { to: '/bao-gia-minh-triet', label: 'Báo giá Minh Triết', desc: 'Tạo, lưu và in báo giá', icon: FaFileInvoiceDollar },
     { to: '/bao-gia-knm', label: 'Báo giá KNM', desc: 'Báo giá máy móc, thiết bị', icon: FaFileLines },
+    { to: '/bang-gia', label: 'Bảng giá', desc: 'Tra giá theo model, hãng', icon: FaTags },
     (level > 0 || isAdmin) && { to: '/link-anh-san-pham', label: 'Link ảnh sản phẩm', desc: 'Copy link, đánh dấu hoàn thành', icon: FaLink },
     isAdmin && { to: '/admin', label: 'Quản trị', desc: 'Người dùng, phân quyền, thống kê', icon: FaShieldHalved },
   ].filter(Boolean);

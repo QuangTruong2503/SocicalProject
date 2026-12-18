@@ -158,6 +158,11 @@
 .itemsTable td.dragHandle span { display: inline-flex; cursor: grab; }
 .itemsTable td.dragHandle span:active { cursor: grabbing; }
 .itemsTable tr.dragging td { opacity: .5; background: rgba(34, 197, 94, .14) !important; }
+.itemsTable tr.rowAutoFilled td { animation: quotationRowFill .95s ease-out; }
+@keyframes quotationRowFill {
+  0% { background: rgba(22, 163, 74, .2); }
+  100% { background: var(--color-surface); }
+}
 .itemsTable td:nth-child(2) { font-weight: 700; color: var(--color-text-secondary); text-align: center; }
 .itemsTable td:last-child button { width: 38px; height: 38px; justify-content: center; padding: 0; border-radius: 6px; }
 
@@ -521,6 +526,7 @@ th.money .sortButton { flex-direction: row-reverse; }
 
 @media (prefers-reduced-motion: reduce) {
   .skeleton, .spin { animation: none; }
+  .itemsTable tr.rowAutoFilled td { animation: none; }
 }
 
 @media (max-width: 560px) {

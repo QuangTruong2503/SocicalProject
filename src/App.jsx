@@ -12,6 +12,7 @@ const QuotationList = lazy(() => import('./pages/Quotation/QuotationList.jsx'));
 const QuotationKnm = lazy(() => import('./pages/QuotationKnm/QuotationKnm.jsx'));
 const QuotationKnmList = lazy(() => import('./pages/QuotationKnm/QuotationKnmList.jsx'));
 const ProductLinks = lazy(() => import('./pages/ProductLinks/ProductLinks.jsx'));
+const PriceList = lazy(() => import('./pages/PriceList/PriceList.jsx'));
 import Footer from './components/Footer.jsx';
 import Header from './components/Header.jsx';
 import ScrollToTopButton from './components/ScrollToTopButton.jsx';
@@ -34,6 +35,7 @@ const AdminMemoryCardsPage = lazy(() => import('./pages/Admin/AdminMemoryCardsPa
 const AdminAvatarFramesPage = lazy(() => import('./pages/Admin/AdminAvatarFramesPage.jsx'));
 const AdminProductLinksPage = lazy(() => import('./pages/Admin/AdminProductLinksPage.jsx'));
 const AdminNotificationsPage = lazy(() => import('./pages/Admin/AdminNotificationsPage.jsx'));
+const AdminPriceListPage = lazy(() => import('./pages/Admin/AdminPriceListPage.jsx'));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'));
 const FileConvertPage = lazy(() => import('./pages/FileConvert/FileConvertPage.jsx'));
 const ToolsPage = lazy(() => import('./pages/Tools/ToolsPage.jsx'));
@@ -75,6 +77,12 @@ function HomePage() {
       title: 'Link ảnh sản phẩm',
       description: 'Tìm và sao chép link theo mã sản phẩm.',
       link: '/link-anh-san-pham',
+    },
+    {
+      icon: <ZepLaoRouteIcon to="/bang-gia" />,
+      title: 'Bảng giá',
+      description: 'Tra giá theo model, tên hoặc hãng.',
+      link: '/bang-gia',
     },
   ];
 
@@ -252,6 +260,7 @@ export default function App() {
             <Route path="/bao-gia-knm/quan-ly" element={<ProtectedRoute title="Quản lý báo giá KNM cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Lưu và chỉnh sửa báo giá KNM']} loginLabel="Đăng nhập để quản lý báo giá KNM"><QuotationKnmList /></ProtectedRoute>} />
             <Route path="/bao-gia-knm/:id/chinh-sua" element={<ProtectedRoute title="Chỉnh sửa báo giá KNM cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Chỉnh sửa báo giá KNM đã lưu']} loginLabel="Đăng nhập để chỉnh sửa"><QuotationKnm /></ProtectedRoute>} />
             <Route path="/link-anh-san-pham" element={<ProtectedRoute title="Link ảnh sản phẩm cần đăng nhập." description="Khu vực dành cho nhân viên được quản trị viên cấp quyền." details={['Copy nhanh link ảnh sản phẩm', 'Đánh dấu sản phẩm đã làm', 'Xem hoạt động của cả nhóm theo thời gian thực']} loginLabel="Đăng nhập để mở trang"><ProductLinks /></ProtectedRoute>} />
+            <Route path="/bang-gia" element={<ProtectedRoute title="Bảng giá cần đăng nhập." description="Khu vực dành cho tài khoản đang hoạt động." details={['Tra giá theo model, tên hoặc hãng', 'Chép nhanh giá và dòng sản phẩm']} loginLabel="Đăng nhập để xem bảng giá"><PriceList /></ProtectedRoute>} />
             <Route path="/admin" element={<AdminRoute><AdminLayout /></AdminRoute>}>
               <Route index element={<AdminDashboardPage />} />
               <Route path="users" element={<AdminUsersPage />} />
@@ -262,6 +271,7 @@ export default function App() {
               <Route path="avatar-frames" element={<AdminAvatarFramesPage />} />
               <Route path="product-links" element={<AdminProductLinksPage />} />
               <Route path="notifications" element={<AdminNotificationsPage />} />
+              <Route path="bang-gia" element={<AdminPriceListPage />} />
             </Route>
             <Route path="/bao-gia-minh-triet" element={<ProtectedRoute title="Quản lý báo giá cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Lưu và chỉnh sửa báo giá', 'Xuất Excel, PDF và in A4']} loginLabel="Đăng nhập để quản lý báo giá"><QuotationList /></ProtectedRoute>} />
             <Route path="/bao-gia-minh-triet/tao-moi" element={<ProtectedRoute title="Tạo báo giá cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Tạo báo giá theo mẫu công ty']} loginLabel="Đăng nhập để tạo báo giá"><Quotation /></ProtectedRoute>} />

@@ -12,6 +12,8 @@ import ConfirmDialog from '../../components/dialog/ConfirmDialog.jsx';
 import CustomerCombobox from '../../components/quotation/CustomerCombobox.jsx';
 import MoneyInput from '../../components/quotation/MoneyInput.jsx';
 import PrintInvoice from '../../components/quotation/PrintInvoice.jsx';
+import ProductPriceCombobox from '../../components/quotation/ProductPriceCombobox.jsx';
+import { applyPriceItemToMinhTrietRow } from '../../utils/priceListSuggestions.js';
 import { useAuth } from '../../hooks/useAuth.js';
 import {
   calculateQuotation, copyQuotationForNew, DEFAULT_ITEM_VAT_RATE, editableSnapshot, emptyQuotation, fileSlug, itemVatRate,
@@ -123,6 +125,8 @@ export default function Quotation() {
   const [confirmReset, setConfirmReset] = useState(false);
   const [deleteItemIndex, setDeleteItemIndex] = useState(null);
   const [confirmClearItems, setConfirmClearItems] = useState(false);
+  const [filledRowKey, setFilledRowKey] = useState('');
+  const filledTimerRef = useRef(0);
 
   const ready = savedSnapshot !== null;
   const isNew = !data.id;
@@ -141,6 +145,7 @@ export default function Quotation() {
   const setStampPosition = (position) => { stampPositionRef.current = position; setStampPositionState(position); };
 
   useEffect(() => { identityRef.current = { user, profile }; }, [user, profile]);
+  useEffect(() => () => window.clearTimeout(filledTimerRef.current), []);
 
   // ── Load: the server copy is the source of truth; a local backup is only offered for restore ──
   useEffect(() => {
@@ -411,6 +416,42 @@ export default function Quotation() {
       return { ...current, items };
     });
     setDragIndex(null);
+  };
+
+  const handleSelectPriceItem = (index, priceItem, priceTier) => {
+    const currentRow = data.items[index];
+    if (!currentRow) return;
+    const { item: nextItem, meta: fillMeta } = applyPriceItemToMinhTrietRow(currentRow, priceItem, {
+      vatMode: data.vat_mode,
+      priceTier,
+    });
+
+    setData((current) => ({
+      ...current,
+      items: current.items.map((row, rowIndex) => (rowIndex === index ? nextItem : row)),
+    }));
+    setErrors((current) => {
+      const errorKey = `item_${index}_product_name`;
+      if (!current[errorKey]) return current;
+      const next = { ...current };
+      delete next[errorKey];
+      return next;
+    });
+
+    const rowKey = currentRow.key || currentRow.id || String(index);
+    setFilledRowKey(rowKey);
+    window.clearTimeout(filledTimerRef.current);
+    filledTimerRef.current = window.setTimeout(() => setFilledRowKey(''), 950);
+
+    if (fillMeta.isContactPrice) {
+      toast.info('Sản phẩm có giá Liên hệ — vui lòng tự nhập đơn giá.');
+    } else if (fillMeta.vatSplitApplied) {
+      toast.info(
+        `Đã tự tách VAT ${fillMeta.vatSplitApplied.rate}% (${formatCurrency(fillMeta.vatSplitApplied.rawPrice)} → ${formatCurrency(fillMeta.vatSplitApplied.netPrice)} đ chưa VAT).`,
+      );
+    } else if (priceTier === 'wholesale') {
+      toast.info(`Đã điền đơn giá sỉ (${formatCurrency(nextItem.unit_price)} đ).`);
+    }
   };
 
   const handleStampUpload = async (event) => {
@@ -700,16 +741,39 @@ export default function Quotation() {
             {errors.items && <p className={styles.error}>{errors.items}</p>}
             <div className={styles.tableWrap}><table className={styles.itemsTable}>
               <thead><tr><th className={styles.dragCol}></th><th>STT</th><th>Tên và mô tả sản phẩm *</th><th>Thương hiệu</th><th>Số lượng</th><th>ĐVT</th><th>{summary.vatExcluded ? 'Đơn giá chưa VAT' : 'Đơn giá'}</th><th>{summary.vatExcluded ? 'Thành tiền chưa VAT' : 'Thành tiền'}</th>{summary.vatMode === 'per_item' && <th>VAT</th>}<th></th></tr></thead>
-              <tbody>{data.items.map((item, index) => (
+              <tbody>{data.items.map((item, index) => {
+                const rowKey = item.key || item.id;
+                const rowClasses = [
+                  dragIndex === index && styles.dragging,
+                  filledRowKey === rowKey && styles.rowAutoFilled,
+                ].filter(Boolean).join(' ') || undefined;
+
+                return (
                 <tr
-                  key={item.key || item.id}
+                  key={rowKey}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={() => dropItem(index)}
-                  className={dragIndex === index ? styles.dragging : undefined}
+                  className={rowClasses}
                 >
                   <td className={styles.dragHandle}><span draggable={!readOnly} onDragStart={() => setDragIndex(index)} onDragEnd={() => setDragIndex(null)} title="Kéo để sắp xếp"><FaGripVertical/></span></td>
                   <td>{index + 1}</td>
-                  <td><div className={productStyles.productEditor}><input aria-label={`Tên sản phẩm ${index + 1}`} placeholder="Tên sản phẩm" value={item.product_name || ''} onChange={(event) => patchItem(index, 'product_name', event.target.value)}/>{errors[`item_${index}_product_name`] && <small>{errors[`item_${index}_product_name`]}</small>}<textarea aria-label={`Mô tả sản phẩm ${index + 1}`} placeholder="Mô tả sản phẩm (có thể nhập nhiều dòng)" value={item.description || ''} onChange={(event) => patchItem(index, 'description', event.target.value)}/></div></td>
+                  <td>
+                    <div className={productStyles.productEditor}>
+                      <ProductPriceCombobox
+                        tone="minh-triet"
+                        ariaLabel={`Tên sản phẩm ${index + 1}`}
+                        placeholder="Tên sản phẩm (gõ để tìm từ bảng giá)"
+                        value={item.product_name || ''}
+                        preferredBrand={item.brand || ''}
+                        disabled={readOnly || !ready}
+                        invalid={Boolean(errors[`item_${index}_product_name`])}
+                        onChange={(value) => patchItem(index, 'product_name', value)}
+                        onSelect={(priceItem, priceTier) => handleSelectPriceItem(index, priceItem, priceTier)}
+                      />
+                      {errors[`item_${index}_product_name`] && <small>{errors[`item_${index}_product_name`]}</small>}
+                      <textarea aria-label={`Mô tả sản phẩm ${index + 1}`} placeholder="Mô tả sản phẩm (có thể nhập nhiều dòng)" value={item.description || ''} onChange={(event) => patchItem(index, 'description', event.target.value)}/>
+                    </div>
+                  </td>
                   <td><input aria-label={`Thương hiệu ${index + 1}`} placeholder="Thương hiệu" value={item.brand || ''} onChange={(event) => patchItem(index, 'brand', event.target.value)}/></td>
                   <td><input aria-label={`Số lượng ${index + 1}`} type="number" min="0.001" step="0.001" value={item.quantity} onChange={(event) => patchItem(index, 'quantity', event.target.value)}/>{errors[`item_${index}_quantity`] && <small>{errors[`item_${index}_quantity`]}</small>}</td>
                   <td><input aria-label={`Đơn vị tính ${index + 1}`} list="units" placeholder="ĐVT" value={item.unit} onChange={(event) => patchItem(index, 'unit', event.target.value)}/></td>
@@ -722,7 +786,8 @@ export default function Quotation() {
                   </td>}
                   <td><button type="button" className={styles.danger} disabled={data.items.length === 1} onClick={() => setDeleteItemIndex(index)} aria-label={`Xóa sản phẩm ${index + 1}`}><FaTrash/></button></td>
                 </tr>
-              ))}</tbody>
+                );
+              })}</tbody>
               <tfoot><tr><td colSpan={summary.vatMode === 'per_item' ? 10 : 9} className={styles.addRow}><button type="button" onClick={() => patch('items', [...data.items, newItem()])}><FaPlus/> Thêm sản phẩm</button></td></tr></tfoot>
             </table><datalist id="units">{UNITS.map((unit) => <option key={unit} value={unit}/>)}</datalist></div>
 

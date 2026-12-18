@@ -11,6 +11,7 @@ const NAV_ITEMS = [
   { to: '/admin/memory-cards', label: 'Memory Game', icon: 'memory' },
   { to: '/admin/avatar-frames', label: 'Khung Avatar', icon: 'profile' },
   { to: '/admin/product-links', label: 'Link ảnh SP', icon: 'image-links' },
+  { to: '/admin/bang-gia', label: 'Bảng giá', icon: 'quote' },
   { to: '/admin/notifications', label: 'Thông báo', icon: 'notification' },
 ];
 

@@ -10,6 +10,7 @@ export const BRAND_TOOL_ROUTES = [
   ['/bao-gia-minh-triet', 'quote-minh-triet'],
   ['/bao-gia-knm', 'quote-knm'],
   ['/link-anh-san-pham', 'image-links'],
+  ['/bang-gia', 'quote-minh-triet'],
   ['/tools/watermark', 'watermark'],
   ['/tools/chuyen-doi-file', 'convert'],
   ['/watermark', 'watermark'],

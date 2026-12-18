@@ -1,7 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FaChevronDown, FaChevronUp, FaCopy, FaGripVertical, FaTrash } from 'react-icons/fa6';
+import { toast } from 'react-toastify';
 import MoneyInput from '../quotation/MoneyInput.jsx';
+import ProductPriceCombobox from '../quotation/ProductPriceCombobox.jsx';
 import { formatCurrency } from '../../utils/numberFormat.js';
+import { applyPriceItemToKnmRow } from '../../utils/priceListSuggestions.js';
 import {
   KNM_UNITS, KNM_VAT_OPTIONS, knmGrossUnitPrice, knmItemRate, knmItemVatRate, knmLineAmount, knmUnitPrice,
 } from '../../utils/knmQuotation.js';
@@ -60,12 +63,42 @@ export default function ProductRow({
   item, index, quotation, autoSplit, error, readOnly, canDelete, canMoveUp, canMoveDown, perItemVat, onChange, onDuplicate,
   onDelete, onMoveUp, onMoveDown, onDragStart, onDragEnd, onDragOver, onDrop, isDragging, isDragOver, styles,
 }) {
+  const [justFilled, setJustFilled] = useState(false);
+  const filledTimerRef = useRef(0);
+  useEffect(() => () => window.clearTimeout(filledTimerRef.current), []);
+
   const patch = (name, value) => onChange({ ...item, [name]: value });
   const vatSplit = quotation.vatMode !== 'included';
   const number = index + 1;
 
-  const rowClassName = [isDragging && styles.rowDragging, isDragOver && styles.rowDragOver, error && styles.rowError]
-    .filter(Boolean).join(' ') || undefined;
+  const handleSelectPriceItem = (priceItem, priceTier) => {
+    const { item: nextItem, meta: fillMeta } = applyPriceItemToKnmRow(item, priceItem, {
+      quotation,
+      priceTier,
+    });
+    onChange(nextItem);
+
+    setJustFilled(true);
+    window.clearTimeout(filledTimerRef.current);
+    filledTimerRef.current = window.setTimeout(() => setJustFilled(false), 950);
+
+    if (fillMeta.isContactPrice) {
+      toast.info('Sản phẩm có giá Liên hệ — vui lòng tự nhập đơn giá.');
+    } else if (fillMeta.vatSplitApplied) {
+      toast.info(
+        `Đã tự tách VAT ${fillMeta.vatSplitApplied.rate}% (${formatCurrency(fillMeta.vatSplitApplied.rawPrice)} → ${formatCurrency(fillMeta.vatSplitApplied.netPrice)} ₫ chưa VAT).`,
+      );
+    } else if (priceTier === 'wholesale') {
+      toast.info(`Đã điền đơn giá sỉ (${formatCurrency(fillMeta.rawPrice)} ₫).`);
+    }
+  };
+
+  const rowClassName = [
+    isDragging && styles.rowDragging,
+    isDragOver && styles.rowDragOver,
+    error && styles.rowError,
+    justFilled && styles.rowAutoFilled,
+  ].filter(Boolean).join(' ') || undefined;
 
   return (
     <tr className={rowClassName} onDragOver={onDragOver} onDrop={onDrop} data-item-id={item.id}>
@@ -87,12 +120,17 @@ export default function ProductRow({
         </span>
       </td>
       <td className={styles.descCell} data-label="Tên và mô tả sản phẩm">
-        <textarea
-          placeholder={'Tên máy móc/ thiết bị\nThông số, mô tả chi tiết (có thể nhiều dòng)'}
+        <ProductPriceCombobox
+          multiline
+          tone="knm"
+          placeholder={'Tên máy móc/ thiết bị (gõ dòng 1 để tìm từ bảng giá)\nThông số, mô tả chi tiết (có thể nhiều dòng)'}
           value={item.description}
-          onChange={(e) => patch('description', e.target.value)}
-          aria-label={`Tên và mô tả sản phẩm ${number}`}
-          aria-invalid={Boolean(error)}
+          preferredBrand={item.brand || ''}
+          disabled={Boolean(readOnly)}
+          invalid={Boolean(error)}
+          ariaLabel={`Tên và mô tả sản phẩm ${number}`}
+          onChange={(value) => patch('description', value)}
+          onSelect={handleSelectPriceItem}
         />
         {error && <span className={styles.rowErrorText}>{error}</span>}
       </td>
