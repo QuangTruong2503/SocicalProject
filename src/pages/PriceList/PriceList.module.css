@@ -424,6 +424,60 @@ a.button {
   color: inherit;
 }
 
+/* "Hãng khác ▾" popover: search box + scrolling brand list. */
+.brandPanel {
+  display: grid;
+  gap: var(--space-1);
+  width: 280px;
+}
+
+.brandSearch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 2px 2px var(--space-1);
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+}
+
+.brandSearch:focus-within {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
+}
+
+.brandSearch input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.brandList {
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.brandList .menuItem[aria-pressed='true'] {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+  font-weight: 600;
+}
+
+.brandEmpty {
+  margin: 0;
+  padding: var(--space-3) 10px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
 .menuSeparator {
   height: 1px;
   margin: var(--space-1) 6px;
@@ -544,6 +598,16 @@ a.button {
 
   .menu {
     min-width: min(300px, calc(100vw - 16px));
+  }
+
+  .brandPanel {
+    width: min(320px, calc(100vw - 16px));
+  }
+
+  /* 16px keeps iOS Safari from zooming in when the box gets focus. */
+  .brandSearch input {
+    height: 40px;
+    font-size: 16px;
   }
 
   .menuItem {
