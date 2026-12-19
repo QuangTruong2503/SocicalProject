@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import { saveAs } from './fileSaver.js';
-import { fileSlug, itemVatRate, TERM_LABELS } from './quotation.js';
+import { buildSummaryRows, fileSlug, itemVatRate, TERM_LABELS } from './quotation.js';
 
 const TEMPLATE_URL = '/templates/bao-gia-minh-triet.xlsx';
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -77,17 +77,66 @@ function setTemplateValue(xml, ref, value, options) {
   return xml.replace(rowPattern, (rowXml) => replaceCell(rowXml, column, row, value, options));
 }
 
-// Báo giá chưa VAT chèn thêm dòng "Tổng tiền" và mỗi dòng "VAT x%" phía trên dòng tổng cộng.
-const vatSummaryRows = (summary) => (summary?.vatExcluded
-  ? [['TỔNG TIỀN', summary.preVat], ...summary.vatLines.map((line) => [`VAT ${line.rate}%`, line.amount])]
-  : []);
-const vatRowCount = (summary) => vatSummaryRows(summary).length;
+// Styles of the template (xl/styles.xml): 26 = bordered amount, 18 = bordered left-aligned text.
+const FALLBACK_SUBTOTAL_VALUE_STYLE = '26';
+const FALLBACK_WORDS_STYLE = '18';
+const WORDS_FIRST_COLUMN = 'B';
+const WORDS_COLUMNS = ['B', 'C', 'D', 'E', 'F', 'G', 'H'];
 
-function buildSheetXml(source, quotation, summary) {
-  const itemCount = quotation.items.length;
-  const delta = Math.max(0, itemCount - 1);
-  const vatRows = vatSummaryRows(summary);
-  const extra = vatRows.length;
+function rowsShift(quotation, summary) {
+  const delta = Math.max(0, (quotation.items?.length || 0) - 1);
+  const extra = buildSummaryRows(quotation, summary).preTotalRows.length;
+  // +1: the "Bằng chữ" row is always inserted right after the total row.
+  return { delta, extra, totalShift: delta + extra + 1 };
+}
+
+/**
+ * Adds two cell styles to the template: the light-green amount of a subtotal row (the total keeps
+ * its dark fill) and the italic "Bằng chữ" text. Falls back to existing styles if the template
+ * changes shape.
+ */
+export function addSummaryStyles(stylesXml) {
+  const fonts = stylesXml.match(/<fonts count="(\d+)"[^>]*>([\s\S]*?)<\/fonts>/);
+  const xfs = stylesXml.match(/<cellXfs count="(\d+)"[^>]*>([\s\S]*?)<\/cellXfs>/);
+  if (!fonts || !xfs) {
+    return { stylesXml, subtotalValueStyle: FALLBACK_SUBTOTAL_VALUE_STYLE, wordsStyle: FALLBACK_WORDS_STYLE };
+  }
+  const italicFontId = Number(fonts[1]);
+  const subtotalValueStyle = Number(xfs[1]);
+  const wordsStyle = subtotalValueStyle + 1;
+  const italicFont = '<font><i/><sz val="11"/><color theme="1"/><name val="Times New Roman"/><family val="1"/></font>';
+  const subtotalXf = '<xf numFmtId="165" fontId="12" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>';
+  const wordsXf = `<xf numFmtId="0" fontId="${italicFontId}" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`;
+  const next = stylesXml
+    .replace(fonts[0], fonts[0].replace(`count="${fonts[1]}"`, `count="${italicFontId + 1}"`).replace('</fonts>', `${italicFont}</fonts>`))
+    .replace(xfs[0], xfs[0].replace(`count="${xfs[1]}"`, `count="${wordsStyle + 1}"`).replace('</cellXfs>', `${subtotalXf}${wordsXf}</cellXfs>`));
+  return { stylesXml: next, subtotalValueStyle: String(subtotalValueStyle), wordsStyle: String(wordsStyle) };
+}
+
+function wordsRowXml(rowNumber, text, style) {
+  const cells = WORDS_COLUMNS.map((column) => (column === WORDS_FIRST_COLUMN
+    ? inlineCell(`${column}${rowNumber}`, style, text)
+    : `<c r="${column}${rowNumber}" s="${style}"/>`)).join('');
+  // Columns B–H hold ~100 characters per line; merged cells do not auto-fit their height.
+  const lines = Math.max(1, Math.ceil(Array.from(String(text)).length / 100));
+  const height = Math.max(20, lines * 15 + 5);
+  return `<row r="${rowNumber}" spans="2:10" ht="${height}" customHeight="1">${cells}</row>`;
+}
+
+function excelSerialDate(value) {
+  const text = String(value || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+  const time = new Date(`${text}T00:00:00Z`).getTime();
+  if (!Number.isFinite(time)) return null;
+  return Math.floor((time - Date.UTC(1899, 11, 30)) / 86400000);
+}
+
+function buildSheetXml(source, quotation, summary, styles = {}) {
+  const { delta, extra, totalShift } = rowsShift(quotation, summary);
+  const summaryRows = buildSummaryRows(quotation, summary);
+  const preRows = summaryRows.preTotalRows;
+  const subtotalValueStyle = styles.subtotalValueStyle || FALLBACK_SUBTOTAL_VALUE_STYLE;
+  const wordsStyle = styles.wordsStyle || FALLBACK_WORDS_STYLE;
   const perItemVat = summary.vatMode === 'per_item';
   // Chế độ VAT từng sản phẩm: ghi thuế suất ngay dưới mô tả vì mẫu Excel không có cột VAT.
   const productDetails = (item) => [
@@ -132,18 +181,22 @@ function buildSheetXml(source, quotation, summary) {
         rebuilt.push(productRow);
       });
     } else if (oldRow === 18) {
-      vatRows.forEach(([label, value], index) => {
+      // Tạm tính / Chiết khấu / Phí vận chuyển / Tổng tiền / VAT x% above the total row.
+      preRows.forEach((summaryRow, index) => {
         const rowNumber = 18 + delta + index;
-        let vatRow = shiftRow(row, 18, rowNumber);
-        vatRow = replaceCell(vatRow, 'B', rowNumber, label);
-        vatRow = replaceCell(vatRow, 'H', rowNumber, value, { numeric: true });
-        rebuilt.push(vatRow);
+        let preRow = shiftRow(row, 18, rowNumber).replace(/<f[\s\S]*?<\/f>/g, '');
+        preRow = replaceCell(preRow, 'B', rowNumber, summaryRow.label);
+        preRow = replaceCell(preRow, 'H', rowNumber, summaryRow.value, { numeric: true })
+          .replace(new RegExp(`(<c r="H${rowNumber}")\\s+s="[^"]*"`), `$1 s="${subtotalValueStyle}"`);
+        rebuilt.push(preRow);
       });
-      let totalRowXml = shiftRow(row, 18, 18 + delta + extra);
-      if (extra) totalRowXml = replaceCell(totalRowXml, 'B', 18 + delta + extra, 'TỔNG TIỀN ĐÃ GỒM VAT');
+      const totalRow = 18 + delta + extra;
+      let totalRowXml = shiftRow(row, 18, totalRow);
+      totalRowXml = replaceCell(totalRowXml, 'B', totalRow, summaryRows.totalRow.label);
       rebuilt.push(totalRowXml);
+      rebuilt.push(wordsRowXml(totalRow + 1, summaryRows.wordsText, wordsStyle));
     } else if (oldRow > 18) {
-      rebuilt.push(shiftRow(row, oldRow, oldRow + delta + extra));
+      rebuilt.push(shiftRow(row, oldRow, oldRow + totalShift));
     } else {
       rebuilt.push(row);
     }
@@ -161,25 +214,31 @@ function buildSheetXml(source, quotation, summary) {
   xml = setTemplateValue(xml, 'C9', quotation.phone || '');
   xml = setTemplateValue(xml, 'H7', quotation.prepared_by_name || '');
   xml = setTemplateValue(xml, 'H8', quotation.prepared_by_phone || '');
-  const excelDate = Math.floor((new Date(`${quotation.quotation_date}T00:00:00Z`).getTime() - Date.UTC(1899, 11, 30)) / 86400000);
-  xml = setTemplateValue(xml, 'H9', excelDate, { numeric: true });
-  xml = setTemplateValue(xml, 'H10', quotation.quotation_no);
+  const excelDate = excelSerialDate(quotation.quotation_date);
+  xml = excelDate === null ? setTemplateValue(xml, 'H9', '') : setTemplateValue(xml, 'H9', excelDate, { numeric: true });
+  xml = setTemplateValue(xml, 'H10', quotation.quotation_no || 'BẢN NHÁP');
   xml = setTemplateValue(xml, `H${totalRow}`, summary.total, { numeric: true });
 
   const terms = quotation.terms || {};
   Object.keys(TERM_LABELS).forEach((key, index) => {
     const baseRow = 19 + index;
-    xml = setTemplateValue(xml, `B${baseRow + delta + extra}`, `${TERM_LABELS[key]}: ${terms[key] || ''}`);
+    xml = setTemplateValue(xml, `B${baseRow + totalShift}`, `${TERM_LABELS[key]}: ${terms[key] || ''}`);
   });
 
-  const shiftRowNumber = (row) => (row >= 18 ? row + delta + extra : row);
-  xml = xml.replace(/<dimension ref="A1:J\d+"\/>/, `<dimension ref="A1:J${27 + delta + extra}"/>`);
+  // Template rows >= 18: row 18 (total) moves down by delta + extra, rows after it by totalShift.
+  const shiftRowNumber = (row) => {
+    if (row > 18) return row + totalShift;
+    if (row === 18) return row + delta + extra;
+    return row;
+  };
+  xml = xml.replace(/<dimension ref="A1:J\d+"\/>/, `<dimension ref="A1:J${27 + totalShift}"/>`);
   xml = xml.replace(/<mergeCell ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"\/>/g, (match, c1, r1, c2, r2) =>
     `<mergeCell ref="${c1}${shiftRowNumber(Number(r1))}:${c2}${shiftRowNumber(Number(r2))}"/>`);
-  if (extra) {
-    const vatMerges = vatRows.map((_, index) => `<mergeCell ref="B${18 + delta + index}:G${18 + delta + index}"/>`).join('');
-    xml = xml.replace(/<mergeCells count="(\d+)">/, (match, count) => `<mergeCells count="${Number(count) + extra}">${vatMerges}`);
-  }
+  const added = [
+    ...preRows.map((_, index) => `<mergeCell ref="B${18 + delta + index}:G${18 + delta + index}"/>`),
+    `<mergeCell ref="B${totalRow + 1}:H${totalRow + 1}"/>`,
+  ];
+  xml = xml.replace(/<mergeCells count="(\d+)">/, (match, count) => `<mergeCells count="${Number(count) + added.length}">${added.join('')}`);
   return xml;
 }
 
@@ -200,19 +259,29 @@ export async function exportQuotationToExcel(quotation, summary) {
 export async function buildQuotationWorkbook(templateBuffer, quotation, summary) {
   const zip = await JSZip.loadAsync(templateBuffer);
   const sheetPath = 'xl/worksheets/sheet1.xml';
-  const delta = Math.max(0, quotation.items.length - 1) + vatRowCount(summary);
-  zip.file(sheetPath, buildSheetXml(await zip.file(sheetPath).async('string'), quotation, summary));
+  const { totalShift } = rowsShift(quotation, summary);
+
+  const stylesPath = 'xl/styles.xml';
+  let styles = {};
+  if (zip.file(stylesPath)) {
+    const result = addSummaryStyles(await zip.file(stylesPath).async('string'));
+    zip.file(stylesPath, result.stylesXml);
+    styles = result;
+  }
+  zip.file(sheetPath, buildSheetXml(await zip.file(sheetPath).async('string'), quotation, summary, styles));
+
+  // Rows of the signature picture are 0-based; everything below the total moves by totalShift.
   const drawingPath = 'xl/drawings/drawing1.xml';
-  if (delta && zip.file(drawingPath)) {
+  if (totalShift && zip.file(drawingPath)) {
     let drawing = await zip.file(drawingPath).async('string');
     drawing = drawing.replace(/<xdr:twoCellAnchor[\s\S]*?name="Picture 2"[\s\S]*?<\/xdr:twoCellAnchor>/, (anchor) =>
-      anchor.replace(/<xdr:row>(\d+)<\/xdr:row>/g, (_, row) => `<xdr:row>${Number(row) + delta}</xdr:row>`));
+      anchor.replace(/<xdr:row>(\d+)<\/xdr:row>/g, (_, row) => `<xdr:row>${Number(row) + totalShift}</xdr:row>`));
     zip.file(drawingPath, drawing);
   }
 
   const workbookPath = 'xl/workbook.xml';
   let workbookXml = await zip.file(workbookPath).async('string');
-  const lastRow = 27 + delta;
+  const lastRow = 27 + totalShift;
   workbookXml = workbookXml.replace(/(localSheetId="0">[^<]*!\\?\$A\\?\$1:)[^<]+(<\/definedName>)/, `$1\\$H\\$${lastRow}$2`);
   workbookXml = workbookXml.replace(/<calcPr[^>]*\/>/, '<calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/>');
   zip.file(workbookPath, workbookXml);

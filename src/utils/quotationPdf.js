@@ -1,7 +1,8 @@
 import dayjs from 'dayjs';
 import { quotationCompany } from '../data/quotationCompany.js';
 import { formatCurrency } from './numberFormat.js';
-import { fileSlug, itemVatRate, TERM_LABELS } from './quotation.js';
+import { buildSummaryRows, fileSlug, itemVatRate, TERM_LABELS } from './quotation.js';
+import { DEFAULT_STAMP_POSITION } from './quotationAssets.js';
 
 const PAGE_WIDTH = 210;
 const PAGE_HEIGHT = 297;
@@ -55,7 +56,7 @@ function loadImageSize(dataUrl) {
 
 function computeValidUntil(quotation) {
   const match = String(quotation.terms?.validity || '').match(/(\d+)\s*ngày/i);
-  if (!match) return null;
+  if (!match || !dayjs(quotation.quotation_date).isValid()) return null;
   const days = Number(match[1]);
   return { date: dayjs(quotation.quotation_date).add(days, 'day').format('DD/MM/YYYY'), days };
 }
@@ -68,6 +69,26 @@ function drawWrappedText(pdf, text, x, y, width, options = {}) {
   const lines = pdf.splitTextToSize(String(text ?? ''), width);
   pdf.text(lines, x, y, { align, baseline: 'top' });
   return Math.max(1, lines.length) * lineHeight;
+}
+
+const formatSignedCurrency = (value) => (value < 0 ? `-${formatCurrency(Math.abs(value))}` : formatCurrency(value));
+
+/**
+ * Where to draw the stamp (mm, centre point) so it lands where it was dragged in the preview.
+ * The preview stores x/y as % of the signature row (default x 78%, y 60%); the default maps to
+ * the centre of the right signature column. The stamp is kept inside the page margins and
+ * above the footer bars.
+ */
+export function computePdfStampPlacement({ stampPosition, stampWidth, stampHeight, defaultCenterX, defaultCenterY }) {
+  const sigRowWidth = CONTENT_WIDTH;
+  const sigBlockHeight = 42;
+  const x = Number(stampPosition?.x ?? DEFAULT_STAMP_POSITION.x);
+  const y = Number(stampPosition?.y ?? DEFAULT_STAMP_POSITION.y);
+  const offsetX = ((Number.isFinite(x) ? x : DEFAULT_STAMP_POSITION.x) - DEFAULT_STAMP_POSITION.x) / 100 * sigRowWidth;
+  const offsetY = ((Number.isFinite(y) ? y : DEFAULT_STAMP_POSITION.y) - DEFAULT_STAMP_POSITION.y) / 100 * sigBlockHeight;
+  const centerX = Math.min(PAGE_WIDTH - MARGIN - stampWidth / 2, Math.max(MARGIN + stampWidth / 2, defaultCenterX + offsetX));
+  const centerY = Math.min(PAGE_HEIGHT - 18 - stampHeight / 2, Math.max(MARGIN + stampHeight / 2, defaultCenterY + offsetY));
+  return { x: centerX - stampWidth / 2, y: centerY - stampHeight / 2, centerX, centerY };
 }
 
 function addPage(pdf) {
@@ -184,9 +205,12 @@ export async function exportQuotationToPdf(quotation, summary, stamp, stampPosit
   const metaHeight = 22;
   drawRoundedBorder(pdf, metaX, y, metaWidth, metaHeight);
   const validUntil = computeValidUntil(quotation);
+  const quotationDate = dayjs(quotation.quotation_date);
+  const quotationDateText = quotationDate.isValid() ? quotationDate.format('DD/MM/YYYY') : '—';
+  const quotationNumber = quotation.quotation_no || 'BẢN NHÁP';
   const metaRows = [
-    ['Số báo giá', quotation.quotation_no],
-    ['Ngày báo giá', dayjs(quotation.quotation_date).format('DD/MM/YYYY')],
+    ['Số báo giá', quotationNumber],
+    ['Ngày báo giá', quotationDateText],
     ['Hiệu lực đến', validUntil ? `${validUntil.date} (${validUntil.days} ngày)` : (quotation.terms?.validity || '—')],
   ];
   metaRows.forEach(([label, value], index) => {
@@ -216,8 +240,9 @@ export async function exportQuotationToPdf(quotation, summary, stamp, stampPosit
   const quoteRows = [
     ['Người lập', quotation.prepared_by_name || '—'],
     ['Điện thoại', quotation.prepared_by_phone || '—'],
-    ['Ngày báo giá', dayjs(quotation.quotation_date).format('DD/MM/YYYY')],
-    ['Số báo giá', quotation.quotation_no || ''],
+    ...(quotation.prepared_by_email ? [['Email', quotation.prepared_by_email]] : []),
+    ['Ngày báo giá', quotationDateText],
+    ['Số báo giá', quotationNumber],
   ];
   const rowLineHeight = 5;
   const cardHeight = cardHeaderHeight + Math.max(customerRows.length, quoteRows.length) * rowLineHeight + 3;
@@ -264,17 +289,19 @@ export async function exportQuotationToPdf(quotation, summary, stamp, stampPosit
   }
   const totalLabelWidth = widths.slice(0, -1).reduce((sum, w) => sum + w, 0);
   const totalValueWidth = widths[widths.length - 1];
-  if (summary.vatExcluded) {
-    const vatRows = [['TỔNG TIỀN', summary.preVat], ...summary.vatLines.map((line) => [`VAT ${line.rate}%`, line.amount])];
-    y = ensureSpace(pdf, y, vatRows.length * 8 + 10);
-    vatRows.forEach(([label, value]) => {
+  // Same rows as the print sheet and Excel (Tạm tính, Chiết khấu, Phí vận chuyển, VAT…).
+  const summaryRows = buildSummaryRows(quotation, summary);
+  const preRows = summaryRows.preTotalRows;
+  if (preRows.length) {
+    y = ensureSpace(pdf, y, preRows.length * 8 + 10);
+    preRows.forEach((row) => {
       pdf.setFillColor(...COLOR_TOTAL_BG);
       pdf.rect(MARGIN, y, CONTENT_WIDTH, 8, 'F');
       pdf.setDrawColor(...COLOR_ROW_BORDER);
       pdf.rect(MARGIN, y, totalLabelWidth, 8);
       pdf.rect(MARGIN + totalLabelWidth, y, totalValueWidth, 8);
-      drawWrappedText(pdf, label, MARGIN + totalLabelWidth - 3, y + 2, totalLabelWidth - 6, { font: 'bold', size: 8, align: 'right', color: COLOR_TEXT_DARK });
-      drawWrappedText(pdf, formatCurrency(value), MARGIN + totalLabelWidth + totalValueWidth / 2, y + 2, totalValueWidth - 2, { font: 'bold', size: 8, align: 'center', color: COLOR_TEXT_DARK });
+      drawWrappedText(pdf, row.label, MARGIN + totalLabelWidth - 3, y + 2, totalLabelWidth - 6, { font: 'bold', size: 8, align: 'right', color: COLOR_TEXT_DARK });
+      drawWrappedText(pdf, formatSignedCurrency(row.value), MARGIN + totalLabelWidth + totalValueWidth / 2, y + 2, totalValueWidth - 2, { font: 'bold', size: 8, align: 'center', color: COLOR_TEXT_DARK });
       y += 8;
     });
   }
@@ -283,11 +310,22 @@ export async function exportQuotationToPdf(quotation, summary, stamp, stampPosit
   pdf.rect(MARGIN, y, totalLabelWidth, 9, 'F');
   pdf.setDrawColor(...COLOR_ROW_BORDER);
   pdf.rect(MARGIN, y, totalLabelWidth, 9);
-  drawWrappedText(pdf, summary.vatExcluded ? 'TỔNG TIỀN ĐÃ GỒM VAT' : 'TỔNG CỘNG ĐÃ GỒM VAT', MARGIN + totalLabelWidth - 3, y + 2.5, totalLabelWidth - 6, { font: 'bold', size: 8, align: 'right', color: COLOR_TEXT_DARK });
+  drawWrappedText(pdf, summaryRows.totalRow.label, MARGIN + totalLabelWidth - 3, y + 2.5, totalLabelWidth - 6, { font: 'bold', size: 8, align: 'right', color: COLOR_TEXT_DARK });
   pdf.setFillColor(...COLOR_GREEN_DARK);
   pdf.rect(MARGIN + totalLabelWidth, y, totalValueWidth, 9, 'F');
-  drawWrappedText(pdf, formatCurrency(summary.total), MARGIN + totalLabelWidth + totalValueWidth / 2, y + 2.5, totalValueWidth - 2, { font: 'bold', size: 8, align: 'center', color: [255, 255, 255] });
-  y += 9 + 6;
+  drawWrappedText(pdf, formatCurrency(summaryRows.totalRow.value), MARGIN + totalLabelWidth + totalValueWidth / 2, y + 2.5, totalValueWidth - 2, { font: 'bold', size: 8, align: 'center', color: [255, 255, 255] });
+  y += 9;
+
+  // "Bằng chữ" line right under the total (italic-like: smaller, muted).
+  pdf.setFont('NotoSans', 'normal');
+  pdf.setFontSize(7.8);
+  const wordsLines = pdf.splitTextToSize(summaryRows.wordsText, CONTENT_WIDTH - 6);
+  const wordsHeight = Math.max(7, wordsLines.length * 3.8 + 3);
+  y = ensureSpace(pdf, y, wordsHeight);
+  pdf.setDrawColor(...COLOR_ROW_BORDER);
+  pdf.rect(MARGIN, y, CONTENT_WIDTH, wordsHeight);
+  drawWrappedText(pdf, summaryRows.wordsText, MARGIN + 3, y + 1.6, CONTENT_WIDTH - 6, { size: 7.8, lineHeight: 3.8, color: COLOR_TEXT_BODY });
+  y += wordsHeight + 6;
 
   // Terms with numbered badges
   y = ensureSpace(pdf, y, 12);
@@ -333,7 +371,11 @@ export async function exportQuotationToPdf(quotation, summary, stamp, stampPosit
     const maxSize = 26 * (Number(stampPosition?.scale) || 1);
     const stampWidth = stampAspect >= 1 ? maxSize : maxSize * stampAspect;
     const stampHeight = stampAspect >= 1 ? maxSize / stampAspect : maxSize;
-    pdf.addImage(stampData, rightColCenter - stampWidth / 2, signatureTop + 6, stampWidth, stampHeight, undefined, 'FAST');
+    // Same place as dragged in the preview (x/y are % of the signature row there).
+    const placement = computePdfStampPlacement({
+      stampPosition, stampWidth, stampHeight, defaultCenterX: rightColCenter, defaultCenterY: signatureTop + 20,
+    });
+    pdf.addImage(stampData, placement.x, placement.y, stampWidth, stampHeight, undefined, 'FAST');
   }
   pdf.line(rightColX + 12, signatureTop + 34, rightColX + 68, signatureTop + 34);
   drawWrappedText(pdf, '(Ký, đóng dấu)', rightColCenter, signatureTop + 36, signatureColWidth, { size: 7, align: 'center', color: COLOR_TEXT_MUTED });

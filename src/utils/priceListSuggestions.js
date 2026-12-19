@@ -472,6 +472,9 @@ export function applyPriceItemToMinhTrietRow(
       brand: priceItem?.brand || row.brand || '',
       unit: resolvedUnit.unit,
       unit_price: unitPrice,
+      // Runtime only (never saved): the VAT-inclusive list price, so a later VAT-mode
+      // change can re-price this row exactly (convertItemsForVatMode).
+      source_gross_price: priceItem?.vat_included === true && rawPrice != null ? rawPrice : null,
     },
     meta: {
       priceTier,
