@@ -65,6 +65,44 @@ export async function getPriceBrands() {
   return createServiceResult((result.data.data ?? []).map((row) => ({ ...row, item_count: Number(row.item_count) || 0 })));
 }
 
+function createFailure(error) {
+  console.error('[priceListService] userCreate failed', error);
+  const code = error?.code ?? null;
+  if (code === '23505' || code === '22023') {
+    // The server message names the existing item or the invalid field.
+    return { ...createServiceResult(null, error.message || 'Không thêm được mã vào bảng giá.'), code };
+  }
+  if (code === '42501') {
+    return { ...createServiceResult(null, 'Tài khoản của bạn không có quyền thêm mã vào bảng giá.'), code };
+  }
+  if (code === 'PGRST202' || code === '42883') {
+    return {
+      ...createServiceResult(null, 'Chức năng thêm nhanh vào bảng giá chưa được cài trên máy chủ (thiếu migration price_list_user_create).'),
+      code,
+    };
+  }
+  return { ...createServiceResult(null, normalizeServiceError(error, 'Không thêm được mã vào bảng giá.')), code };
+}
+
+/**
+ * Active users add a NEW code straight into price_list_items (marked "Nhập tay", logged in
+ * price_list_changes). Existing codes are rejected with 23505; see
+ * supabase/migrations/20261219033524_price_list_user_create.sql.
+ * @param {object} item payload from validatePriceItem (src/utils/priceListAdmin.js)
+ * @returns {Promise<import('./serviceHelpers.js').ServiceResult<object> & { code?: string | null }>}
+ */
+export async function createUserPriceItem(item) {
+  try {
+    const result = await supabase.rpc('price_list_user_create', { p_item: item });
+    if (result.error) return createFailure(result.error);
+    // The new code must show up in the combobox right away, not after the 60s cache TTL.
+    clearPriceSuggestionCache();
+    return createServiceResult(result.data);
+  } catch (error) {
+    return createFailure(error);
+  }
+}
+
 /** @returns {Promise<import('./serviceHelpers.js').ServiceResult<object | null>>} */
 export async function getLastSync() {
   const result = await run('lastSync', 'Không tải được thời điểm cập nhật.', () => supabase

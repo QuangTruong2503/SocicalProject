@@ -13,7 +13,9 @@ import CustomerCombobox from '../../components/quotation/CustomerCombobox.jsx';
 import MoneyInput from '../../components/quotation/MoneyInput.jsx';
 import PrintInvoice from '../../components/quotation/PrintInvoice.jsx';
 import ProductPriceCombobox from '../../components/quotation/ProductPriceCombobox.jsx';
-import { applyPriceItemToMinhTrietRow } from '../../utils/priceListSuggestions.js';
+import PriceItemDialog from '../PriceList/PriceItemDialog.jsx';
+import { createUserPriceItem, getPriceBrands } from '../../services/priceListService.js';
+import { applyPriceItemToMinhTrietRow, buildQuickAddPrefill } from '../../utils/priceListSuggestions.js';
 import { useAuth } from '../../hooks/useAuth.js';
 import {
   calculateQuotation, copyQuotationForNew, DEFAULT_ITEM_VAT_RATE, editableSnapshot, emptyQuotation, fileSlug, itemVatRate,
@@ -126,6 +128,8 @@ export default function Quotation() {
   const [deleteItemIndex, setDeleteItemIndex] = useState(null);
   const [confirmClearItems, setConfirmClearItems] = useState(false);
   const [filledRowKey, setFilledRowKey] = useState('');
+  // "+ Thêm … vào bảng giá" from a product row: { index, rowKey, prefill } while the dialog is open.
+  const [quickAdd, setQuickAdd] = useState(null);
   const filledTimerRef = useRef(0);
 
   const ready = savedSnapshot !== null;
@@ -454,6 +458,34 @@ export default function Quotation() {
     }
   };
 
+  // The price list stores VAT-inclusive prices, so the row's price is grossed up before prefilling.
+  const openQuickAdd = (index, query) => {
+    const row = data.items[index];
+    if (!row) return;
+    const unitPrice = Number(row.unit_price) || 0;
+    const kind = vatModeKind(data);
+    const grossPrice = kind === 'common'
+      ? Math.round(unitPrice * (1 + (Number(data.vat_mode) || 0) / 100))
+      : kind === 'per_item'
+        ? Math.round(unitPrice * (1 + itemVatRate(row) / 100))
+        : unitPrice;
+    setQuickAdd({
+      index,
+      rowKey: row.key || row.id || '',
+      prefill: buildQuickAddPrefill({ query: query || row.product_name, brand: row.brand, unit: row.unit, grossPrice }),
+    });
+  };
+
+  const handleQuickAddSaved = (created) => {
+    const request = quickAdd;
+    setQuickAdd(null);
+    if (!request) return;
+    const index = request.rowKey
+      ? data.items.findIndex((row) => (row.key || row.id) === request.rowKey)
+      : request.index;
+    if (index >= 0) handleSelectPriceItem(index, created, 'retail');
+  };
+
   const handleStampUpload = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -769,6 +801,7 @@ export default function Quotation() {
                         invalid={Boolean(errors[`item_${index}_product_name`])}
                         onChange={(value) => patchItem(index, 'product_name', value)}
                         onSelect={(priceItem, priceTier) => handleSelectPriceItem(index, priceItem, priceTier)}
+                        onRequestAddNew={readOnly ? undefined : (query) => openQuickAdd(index, query)}
                       />
                       {errors[`item_${index}_product_name`] && <small>{errors[`item_${index}_product_name`]}</small>}
                       <textarea aria-label={`Mô tả sản phẩm ${index + 1}`} placeholder="Mô tả sản phẩm (có thể nhập nhiều dòng)" value={item.description || ''} onChange={(event) => patchItem(index, 'description', event.target.value)}/>
@@ -1050,6 +1083,18 @@ export default function Quotation() {
             setConfirmClearItems(false);
           }}
           onCancel={() => setConfirmClearItems(false)}
+        />
+      )}
+
+      {quickAdd && (
+        <PriceItemDialog
+          itemId={null}
+          prefill={quickAdd.prefill}
+          loadBrands={getPriceBrands}
+          saveItem={(_itemId, _token, item) => createUserPriceItem(item)}
+          submitLabel="Thêm vào bảng giá"
+          onClose={() => setQuickAdd(null)}
+          onSaved={handleQuickAddSaved}
         />
       )}
     </>

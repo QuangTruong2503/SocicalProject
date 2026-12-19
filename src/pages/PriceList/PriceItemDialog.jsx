@@ -13,9 +13,12 @@ import styles from './PriceAdmin.module.css';
  *
  * The "Đề xuất giá" tab reuses it: `prefill` overrides form fields after loading, `saveItem`
  * replaces savePriceItem (same signature and result), `intro` is shown above the form.
+ * Quick add for any active user (quotations, /bang-gia) passes `loadBrands={getPriceBrands}`:
+ * the default admin_price_list_brands RPC is admin-only (42501 for everyone else).
  */
 export default function PriceItemDialog({
-  itemId = null, initialBrand = '', prefill = null, saveItem = savePriceItem, intro = null, submitLabel = '', onClose, onSaved,
+  itemId = null, initialBrand = '', prefill = null, saveItem = savePriceItem, loadBrands = getAdminPriceBrands, intro = null,
+  submitLabel = '', onClose, onSaved,
 }) {
   const id = useId();
   const [reload, setReload] = useState(0);
@@ -24,6 +27,7 @@ export default function PriceItemDialog({
     key: itemId ? null : 'new', form: { ...emptyPriceItem(initialBrand), ...prefill }, original: null, token: null, error: '',
   }));
   const prefillRef = useRef(prefill);
+  const loadBrandsRef = useRef(loadBrands);
   const [brands, setBrands] = useState([]);
   const [fieldErrors, setFieldErrors] = useState({});
   const [saveError, setSaveError] = useState(null);
@@ -33,7 +37,8 @@ export default function PriceItemDialog({
 
   useEffect(() => {
     let active = true;
-    getAdminPriceBrands().then((result) => {
+    // Both getAdminPriceBrands and getPriceBrands return rows with `.brand`.
+    loadBrandsRef.current().then((result) => {
       if (active && !result.error) setBrands(result.data.map((row) => row.brand));
     });
     return () => { active = false; };

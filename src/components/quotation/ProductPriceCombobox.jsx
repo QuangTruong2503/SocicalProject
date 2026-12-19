@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FaRotateRight, FaSpinner, FaTag } from 'react-icons/fa6';
+import { FaPlus, FaRotateRight, FaSpinner, FaTag } from 'react-icons/fa6';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue.js';
 import { suggestPriceList } from '../../services/priceListService.js';
 import { formatCurrency } from '../../utils/numberFormat.js';
@@ -14,6 +14,11 @@ import styles from './ProductPriceCombobox.module.css';
 const MIN_QUERY_LENGTH = 2;
 const SEARCH_DEBOUNCE_MS = 220;
 const MAX_VISIBLE_SUGGESTIONS = 8;
+const ADD_LABEL_MAX_CHARS = 40;
+
+function shortenQuery(value) {
+  return value.length > ADD_LABEL_MAX_CHARS ? `${value.slice(0, ADD_LABEL_MAX_CHARS - 1).trimEnd()}…` : value;
+}
 
 function formatShortDate(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value || '');
@@ -63,11 +68,14 @@ function applyPopoverPosition(anchorEl, popoverEl) {
 /**
  * Product name input/textarea with live price-list autocomplete rendered via React Portal.
  * In `multiline` mode (KNM), suggestions are active only while editing line 1.
+ * With `onRequestAddNew(query)`, the popover also offers to add the typed product to the price list
+ * (the parent opens the quick-add dialog); without it the popover is unchanged.
  */
 export default function ProductPriceCombobox({
   value = '',
   onChange,
   onSelect,
+  onRequestAddNew,
   multiline = false,
   tone = 'minh-triet',
   preferredBrand = '',
@@ -258,6 +266,18 @@ export default function ProductPriceCombobox({
     onSelect(item, priceTier);
   };
 
+  const requestAddNew = () => {
+    const query = trimmedActive;
+    // Same reset as pick(): after the dialog the row holds the new item, not a stale search.
+    requestSeqRef.current += 1;
+    setOpen(false);
+    setTyped(false);
+    setActiveIndex(-1);
+    setSearchQuery('');
+    setResponse({ key: '', query: '', items: [], hasMore: false, error: '' });
+    onRequestAddNew(query);
+  };
+
   const handleKeyDown = (event) => {
     if (event.key === 'Tab') {
       setOpen(false);
@@ -380,7 +400,20 @@ export default function ProductPriceCombobox({
           ) : rankedItems.length === 0 && loading ? (
             <div className={styles.stateBox}>Đang tìm sản phẩm trong bảng giá…</div>
           ) : rankedItems.length === 0 ? (
-            <div className={styles.stateBox}>Không có trong bảng giá — bạn vẫn có thể nhập tự do.</div>
+            <div className={styles.stateBox}>
+              <span>Không có trong bảng giá — bạn vẫn có thể nhập tự do.</span>
+              {onRequestAddNew && (
+                <button
+                  type="button"
+                  className={styles.addNewBtn}
+                  title={`Thêm "${trimmedActive}" vào bảng giá`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={requestAddNew}
+                >
+                  <FaPlus aria-hidden="true" /> Thêm "{shortenQuery(trimmedActive)}" vào bảng giá
+                </button>
+              )}
+            </div>
           ) : (
             <ul
               id={listId}
@@ -457,9 +490,20 @@ export default function ProductPriceCombobox({
           )}
 
           {rankedItems.length > 0 && !error && (
-            <div className={styles.popoverFooter}>
-              <span>↑↓ Chọn · Enter Điền · Esc Đóng</span>
-              {multiline && <span>Dòng 2+ tự ẩn để nhập mô tả</span>}
+            <div className={`${styles.popoverFooter}${onRequestAddNew ? '' : ` ${styles.popoverFooterHintsOnly}`}`}>
+              <span className={styles.footerHint}>↑↓ Chọn · Enter Điền · Esc Đóng</span>
+              {multiline && <span className={styles.footerHint}>Dòng 2+ tự ẩn để nhập mô tả</span>}
+              {onRequestAddNew && (
+                <button
+                  type="button"
+                  className={styles.footerAddBtn}
+                  title={`Thêm "${trimmedActive}" vào bảng giá`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={requestAddNew}
+                >
+                  <FaPlus aria-hidden="true" /> Thêm mã mới
+                </button>
+              )}
             </div>
           )}
         </div>,

@@ -242,3 +242,132 @@ test('error state displays retry button and recovers when clicked', async () => 
   assert.equal(document.querySelector('[role="alert"]'), null);
   assert.ok(document.querySelector('[role="listbox"]'));
 });
+
+// ─── Quick add ("+ Thêm … vào bảng giá") ────────────────────────────────────
+let addCalls;
+
+function AddHarness({ multiline = false, withAdd = true }) {
+  const [value, setValue] = React.useState('');
+  return React.createElement(ProductPriceCombobox, {
+    value,
+    multiline,
+    ariaLabel: 'Tên sản phẩm',
+    onChange: setValue,
+    onSelect: (item, tier) => selectedCalls.push({ item, tier }),
+    onRequestAddNew: withAdd ? (query) => addCalls.push(query) : undefined,
+  });
+}
+
+async function renderFresh(props) {
+  addCalls = [];
+  if (root) await act(async () => { root.unmount(); });
+  root = createRoot(document.querySelector('#root'));
+  await act(async () => { root.render(React.createElement(AddHarness, props)); });
+  await settle(20);
+}
+
+const addButtons = () => [...document.body.querySelectorAll('button')].filter((button) => /Thêm/.test(button.textContent));
+const popoverOpen = () => /Bảng giá/.test(document.body.textContent.replace(document.querySelector('#root').textContent, ''));
+
+async function press(button) {
+  const down = new dom.window.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  await act(async () => { button.dispatchEvent(down); });
+  assert.equal(down.defaultPrevented, true, 'mousedown is prevented so the input keeps focus');
+  await act(async () => { button.click(); });
+  await settle(20);
+}
+
+test('with onRequestAddNew, an empty result offers "+ Thêm "<query>" vào bảng giá" and passes the typed text', async () => {
+  await renderFresh();
+  await typeInto('input[role="combobox"]', '  Máy mới XYZ-9  ');
+  assert.match(document.body.textContent, /Không có trong bảng giá/);
+  const [button] = addButtons();
+  assert.equal(button.textContent.trim(), 'Thêm "Máy mới XYZ-9" vào bảng giá');
+
+  await press(button);
+  assert.deepEqual(addCalls, ['Máy mới XYZ-9'], 'trimmed query');
+  assert.equal(popoverOpen(), false, 'popover closes');
+  assert.equal(addButtons().length, 0);
+  assert.equal(selectedCalls.length, 0);
+
+  // Long text: the label is shortened, the callback still gets everything.
+  const long = 'Máy khoan động lực Bosch GSB 600 kèm hộp nhựa và 5 mũi khoan';
+  await typeInto('input[role="combobox"]', long);
+  const label = addButtons()[0].textContent.trim();
+  const shown = /^Thêm "(.+)" vào bảng giá$/.exec(label)?.[1] ?? '';
+  assert.equal(shown.length, 40, label);
+  assert.ok(shown.endsWith('…') && long.startsWith(shown.slice(0, -1)), label);
+  assert.equal(addButtons()[0].title, `Thêm "${long}" vào bảng giá`, 'full text on hover');
+  await press(addButtons()[0]);
+  assert.deepEqual(addCalls, ['Máy mới XYZ-9', long]);
+});
+
+test('with results, the footer offers "Thêm mã mới"; in KNM only line 1 is passed', async () => {
+  await renderFresh();
+  await typeInto('input[role="combobox"]', 'gsb 600 ');
+  assert.ok(document.querySelector('[role="listbox"]'));
+  const footerButton = addButtons().find((button) => button.textContent.trim() === 'Thêm mã mới');
+  assert.ok(footerButton, 'footer button');
+  assert.equal(addButtons().length, 1, 'no empty-state button while there are results');
+  await press(footerButton);
+  assert.deepEqual(addCalls, ['gsb 600']);
+  assert.equal(document.querySelector('[role="listbox"]'), null);
+  assert.equal(selectedCalls.length, 0, 'nothing selected');
+
+  await renderFresh({ multiline: true });
+  await typeInto('textarea[role="combobox"]', 'Máy mới XYZ\nCông suất 600W', { selectionStart: 6 });
+  const [button] = addButtons();
+  assert.equal(button.textContent.trim(), 'Thêm "Máy mới XYZ" vào bảng giá');
+  await press(button);
+  assert.deepEqual(addCalls, ['Máy mới XYZ']);
+});
+
+test('without onRequestAddNew there is no add button in any state', async () => {
+  await renderFresh({ withAdd: false });
+  await typeInto('input[role="combobox"]', 'khong co ma nay');
+  assert.match(document.body.textContent, /Không có trong bảng giá — bạn vẫn có thể nhập tự do\./);
+  assert.equal(addButtons().length, 0);
+  await typeInto('input[role="combobox"]', 'gsb 600');
+  assert.ok(document.querySelector('[role="listbox"]'));
+  assert.equal(addButtons().length, 0);
+  assert.match(document.body.textContent, /↑↓ Chọn · Enter Điền · Esc Đóng/);
+});
+
+test('createUserPriceItem calls price_list_user_create, clears the suggestion cache and maps errors', async () => {
+  const { suggestPriceList, createUserPriceItem } = await import('../src/services/priceListService.js');
+  const rpcCalls = [];
+  let rpcError = null;
+  globalThis.__priceRpc = async (name, args) => {
+    rpcCalls.push([name, args]);
+    return rpcError ? { data: null, error: rpcError } : { data: { id: 9, is_manual: true, ...args.p_item }, error: null };
+  };
+
+  await suggestPriceList({ q: 'gsb' });
+  await suggestPriceList({ q: 'gsb' });
+  assert.equal(queries.length, 1, 'cached');
+
+  const payload = { brand: 'Bosch', model: 'GSB 700', name: 'Máy khoan', search_text: 'bosch gsb 700 may khoan' };
+  const created = await createUserPriceItem(payload);
+  assert.deepEqual(rpcCalls, [['price_list_user_create', { p_item: payload }]]);
+  assert.equal(created.error, null);
+  assert.equal(created.data.model, 'GSB 700');
+  await suggestPriceList({ q: 'gsb' });
+  assert.equal(queries.length, 2, 'the cache was cleared: the new code shows up right away');
+
+  const failWith = async (error) => {
+    rpcError = error;
+    const result = await createUserPriceItem(payload);
+    return [result.data, result.error, result.code];
+  };
+  assert.deepEqual(await failWith({ code: '23505', message: 'Đã có mã Bosch GSB 700 trong bảng giá.' }),
+    [null, 'Đã có mã Bosch GSB 700 trong bảng giá.', '23505']);
+  assert.deepEqual(await failWith({ code: '22023', message: 'Giá không được âm.' }), [null, 'Giá không được âm.', '22023']);
+  assert.deepEqual(await failWith({ code: '42501', message: 'permission denied' }),
+    [null, 'Tài khoản của bạn không có quyền thêm mã vào bảng giá.', '42501']);
+  for (const code of ['PGRST202', '42883']) {
+    assert.match((await failWith({ code, message: 'not found' }))[1], /thiếu migration price_list_user_create/);
+  }
+  assert.match((await failWith({ code: 'network', message: 'fetch failed' }))[1], /Không thể kết nối/);
+  await suggestPriceList({ q: 'gsb' });
+  assert.equal(queries.length, 2, 'a failed create keeps the cache');
+});

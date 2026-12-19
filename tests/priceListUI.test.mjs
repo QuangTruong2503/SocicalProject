@@ -256,3 +256,113 @@ test('a long brand list shows the biggest brands as chips and the rest under "H�
   await click(button('Tất cả'));
   assert.equal(button('Hãng khác').getAttribute('aria-pressed'), 'false');
 });
+
+// ─── Quick add for every active account (price_list_user_create) ─────────────
+const dialog = () => document.querySelector('[role="dialog"]');
+const field = (name) => dialog().querySelector(`[id$="-${name}"]`);
+async function fill(element, value) {
+  assert.ok(element, 'field exists');
+  const proto = element.tagName === 'TEXTAREA' ? dom.window.HTMLTextAreaElement.prototype : dom.window.HTMLInputElement.prototype;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, value);
+    element.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+}
+async function submitDialog() {
+  await act(async () => { dialog().querySelector('form').requestSubmit(); });
+  await settle();
+}
+async function remount(profile) {
+  await act(async () => { root.unmount(); });
+  root = createRoot(document.querySelector('#root'));
+  await act(async () => {
+    root.render(React.createElement(HelmetProvider, null, React.createElement(MemoryRouter, null,
+      React.createElement(AuthContext.Provider, { value: { profile } }, React.createElement(PriceList)))));
+  });
+  await settle(380);
+}
+
+test('an active staff account adds a missing code: prefilled dialog, public brands only, price_list_user_create, list reloaded', async () => {
+  const rpcCalls = [];
+  let rpcResult = null;
+  globalThis.__priceRpc = async (name, args) => {
+    rpcCalls.push([name, args]);
+    if (name === 'price_list_brands') return { data: [{ brand: 'Bosch', item_count: 1, latest_price_date: null }], error: null };
+    if (rpcResult) return rpcResult(name, args);
+    return { data: { id: 99, ...args.p_item, is_active: true, is_manual: true }, error: null };
+  };
+  await remount(AUTH.profile);
+
+  assert.ok(button('Thêm mã'), 'header button for staff');
+  assert.ok(!document.querySelector('button[aria-label^="Sửa giá"]'), 'no Sửa for staff');
+  assert.doesNotMatch(text(), /Quản trị bảng giá/);
+
+  await type('  GSB 700X ');
+  assert.match(text(), /Không tìm thấy sản phẩm phù hợp/);
+  await click(button('Thêm "GSB 700X" vào bảng giá'));
+  assert.match(dialog().textContent, /Thêm mã vào bảng giá/);
+  assert.match(dialog().textContent, /không ghi đè và không ngưng bán/);
+  assert.equal(field('model').value, 'GSB 700X', 'model guessed from the search');
+  assert.equal(field('name').value, 'GSB 700X');
+  assert.equal(field('brand').value, '');
+  assert.equal(field('unit').value, 'cái');
+  assert.equal([...dialog().querySelectorAll('button')].at(-1).textContent, 'Thêm vào bảng giá');
+  await settle();
+  assert.ok(rpcCalls.some(([name]) => name === 'price_list_brands'), 'brand suggestions from price_list_brands');
+  assert.ok(!rpcCalls.some(([name]) => name.startsWith('admin_')), 'never an admin RPC (42501 for staff)');
+  assert.deepEqual([...dialog().querySelectorAll('datalist option')].map((option) => option.value), ['Bosch']);
+
+  await submitDialog();
+  assert.match(dialog().textContent, /Nhập hãng\./);
+  assert.match(dialog().textContent, /Nhập giá lẻ, hoặc chọn "Chưa có giá"/);
+  assert.equal(rpcCalls.filter(([name]) => name === 'price_list_user_create').length, 0, 'nothing sent while invalid');
+
+  await fill(field('brand'), 'Bosch');
+  await fill(field('name'), 'Máy khoan GSB 700X');
+  await fill(field('priceRetail'), '1.250.000');
+  rpcResult = () => ({ data: null, error: { code: '23505', message: 'Đã có mã Bosch GSB 700X trong bảng giá (đang ngưng bán).' } });
+  await submitDialog();
+  assert.match(dialog().textContent, /Đã có mã Bosch GSB 700X trong bảng giá \(đang ngưng bán\)\./);
+  assert.ok(!dialog().textContent.includes('Tải lại (bỏ phần đang sửa)'), 'not a concurrency conflict');
+
+  rpcResult = null;
+  const searchesBefore = queries.length;
+  await submitDialog();
+  const creates = rpcCalls.filter(([name]) => name === 'price_list_user_create');
+  assert.equal(creates.length, 2);
+  assert.deepEqual({ ...creates[1][1].p_item, price_date: undefined }, {
+    brand: 'Bosch', model: 'GSB 700X', sku: null, name: 'Máy khoan GSB 700X', unit: 'cái', price_retail: 1250000, price_label: null,
+    price_wholesale: null, wholesale_min_qty: null, vat_included: true, price_date: undefined, note: null,
+    search_text: 'bosch gsb 700x may khoan gsb 700x',
+  });
+  assert.match(creates[1][1].p_item.price_date, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(dialog(), null, 'closes after saving');
+  await settle(50);
+  assert.ok(queries.length > searchesBefore, 'list reloaded after saving');
+});
+
+test('"Thêm mã" in the header prefills the selected brand; suspended accounts get no add button', async () => {
+  globalThis.__priceRpc = async () => ({ data: [{ brand: 'Tanaka', item_count: 1, latest_price_date: null }], error: null });
+  await remount(AUTH.profile);
+  await click(button('Tanaka'));
+  await click(button('Thêm mã'));
+  assert.equal(field('brand').value, 'Tanaka');
+  assert.equal(field('model').value, '');
+  await click(dialog().querySelector('button[aria-label="Đóng"]'));
+  assert.equal(dialog(), null);
+
+  await type('khong co');
+  await click(button('Thêm "khong co" vào bảng giá'));
+  assert.equal(field('brand').value, 'Tanaka');
+  assert.equal(field('name').value, 'khong co');
+  assert.equal(field('model').value, '', 'no clear model: the user types it');
+  await click([...dialog().querySelectorAll('button')].find((item) => item.textContent === 'Hủy'));
+
+  await remount({ id: 'u2', role: 'user', status: 'suspended' });
+  assert.ok(!button('Thêm mã'));
+  await type('khong co');
+  assert.match(text(), /Không tìm thấy sản phẩm phù hợp/);
+  assert.ok(!button('Thêm "khong co"'));
+
+  await remount(AUTH.profile);
+});

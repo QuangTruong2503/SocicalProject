@@ -9,7 +9,8 @@ import { numberToVietnamese } from '../../utils/numberToVietnamese.js';
 import { newKnmItem } from '../../utils/knmQuotation.js';
 import ProductRow from './ProductRow.jsx';
 
-export default function ProductEditor({ quotation, totals, errors = {}, readOnly, onChange, onImport, styles }) {
+/** `onRequestAddNew(itemId, query)`: optional, opens the "add to price list" dialog for that row. */
+export default function ProductEditor({ quotation, totals, errors = {}, readOnly, onChange, onImport, onRequestAddNew, styles }) {
   const { items } = quotation;
   const perItemVat = totals.vatMode === 'per_item';
   const vatSplit = totals.vatMode !== 'included';
@@ -111,6 +112,7 @@ export default function ProductEditor({ quotation, totals, errors = {}, readOnly
                 isDragging={dragIndex === index}
                 isDragOver={dragOverIndex === index && dragIndex !== null && dragIndex !== index}
                 perItemVat={perItemVat}
+                onRequestAddNew={onRequestAddNew && !readOnly ? (query) => onRequestAddNew(item.id, query) : undefined}
                 onChange={(next) => updateItem(index, next)}
                 onDuplicate={() => duplicateItem(index)}
                 onDelete={() => deleteItem(index)}

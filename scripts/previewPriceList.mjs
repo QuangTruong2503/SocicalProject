@@ -45,7 +45,8 @@ const server = await createServer({
             res.end(proposals);
             return;
           }
-          if (req.headers.accept?.includes('text/html') && /^\/(admin\/)?bang-gia(\?|$)/.test(req.url || '')) req.url = '/tests/preview/price-list.html';
+          if (req.headers.accept?.includes('text/html')
+            && /^\/((admin\/)?bang-gia|bao-gia-minh-triet\/tao-moi|bao-gia-knm)(\?|$)/.test(req.url || '')) req.url = '/tests/preview/price-list.html';
           next();
         });
       },
@@ -56,5 +57,6 @@ const server = await createServer({
 });
 await server.listen();
 server.printUrls();
-console.log(`Preview: http://127.0.0.1:5180/bang-gia · /admin/bang-gia (${rows.length} dòng từ ${csvFile})`);
+console.log(`Preview: http://127.0.0.1:5180/bang-gia · /admin/bang-gia · /bao-gia-minh-triet/tao-moi · /bao-gia-knm (${rows.length} dòng từ ${csvFile})`);
+console.log('Thêm ?role=user để xem như nhân viên.');
 console.log(`Đề xuất giá: ${candidates.length} từ ${reportNames.length} báo cáo (${observations.length} dòng đã bán)`);

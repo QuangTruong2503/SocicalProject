@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {
   applyPriceItemToKnmRow,
   applyPriceItemToMinhTrietRow,
+  buildQuickAddPrefill,
   extractFirstLineQuery,
   formatPriceListProductName,
+  guessModelFromProductText,
   highlightMatchSegments,
   rankPriceSuggestions,
   resolvePriceListUnit,
 } from '../src/utils/priceListSuggestions.js';
+import { validatePriceItem } from '../src/utils/priceListAdmin.js';
 import { UNITS } from '../src/utils/quotation.js';
 import { KNM_UNITS } from '../src/utils/knmQuotation.js';
 
@@ -205,4 +208,66 @@ test('applyPriceItemToKnmRow preserves lines 2+, maps custom units, and handles 
   assert.equal(manualSplit.item.grossUnitPrice, null);
   assert.equal(manualSplit.item.unitPrice, 1000000);
   assert.deepEqual(manualSplit.meta.vatSplitApplied, { rawPrice: 1080000, rate: 8, netPrice: 1000000 });
+});
+
+test('guessModelFromProductText keeps a lone code and pulls the model out of a product name', () => {
+  for (const code of ['GSB600', 'DCF892N-B1', '9553B', 'KPT-52K', '06011A03K0', '3711', ' GSB600. ', '"SC40110"']) {
+    assert.equal(guessModelFromProductText(code), code.trim().replace(/^"|"$|\.$/g, ''), code);
+  }
+  assert.equal(guessModelFromProductText('Máy khoan động lực Bosch GSB 600'), 'GSB 600');
+  assert.equal(guessModelFromProductText('Khoan bê tông GBH 2-26 DRE'), 'GBH 2-26 DRE');
+  assert.equal(guessModelFromProductText('Máy cắt cỏ FR 3001'), 'FR 3001');
+  assert.equal(guessModelFromProductText('MÁY KHOAN BOSCH GSB 600'), 'GSB 600', 'all caps: Vietnamese and brand words skipped');
+  assert.equal(guessModelFromProductText('may cat co fr 3001'), 'fr 3001', 'typed without accents');
+  assert.equal(guessModelFromProductText('Máy thổi bụi dùng điện 800W D05516'), 'D05516');
+  assert.equal(guessModelFromProductText('Máy khoan Bosch GSB 13 RE (06012171K0)'), 'GSB 13 RE', 'brackets split candidates; first wins');
+  assert.equal(guessModelFromProductText('LƯỠI CƯA 16/LB1200F'), 'LB1200F');
+  assert.equal(guessModelFromProductText('Máy khoan GSB 600\nCông suất 600W'), 'GSB 600', 'line 1 only');
+  assert.equal(guessModelFromProductText('Máy khoan Makita MT M0801B', { brand: 'Makita MT' }), 'M0801B');
+  assert.equal(guessModelFromProductText('Máy khoan DCA AZJ02-13', { brand: 'DCA' }), 'AZJ02-13');
+});
+
+test('guessModelFromProductText skips specs and units and returns "" when unsure', () => {
+  for (const text of [
+    '600W', '18V', '5.0Ah', '10mm', 'Máy khoan 600W 220V', 'Pin 18V 5.0Ah', 'Thước dây 5m', 'Mũi khoan 10mm 125mm',
+    'Máy bơm 1HP 50Hz 10bar 5kg 100%', 'Máy khoan 600 W', 'Kìm điện 8 inch', 'Bộ 100 món', 'Bộ tua vít đa năng (9 cây)',
+    'MÁY CƯA ĐA GÓC TRƯỢT(260MM)', 'MÁY TỈA MÉP DÙNG PIN(BL)(40V MAX)', 'MÁY CẮT BÊ TÔNG DÙNG PIN(230MM/BL)(40V MAX)',
+    'LƯỠI CƯA HỢP KIM 185MMX30MM20T', 'Đá cắt 100x2x16mm', 'Đầu tuýp tác động 3/4" 32mm', 'Găng tay phủ Nitri size XL',
+    'Máy khoan pin', 'khoan', 'GSB', 'Ø10mm', '', '   ', null, undefined,
+  ]) {
+    assert.equal(guessModelFromProductText(text), '', String(text));
+  }
+  // A bare catalogue number is still a guess when no letter+digit code exists.
+  assert.equal(guessModelFromProductText("Kìm cắt mũi cong VDE 6'' SATA 70232"), '70232');
+  assert.equal(guessModelFromProductText('Cờ lê 2 đầu SATA 13/16inch 40110'), '40110');
+  assert.equal(guessModelFromProductText('Máy đánh cạnh Makita 3711'), '3711');
+});
+
+test('buildQuickAddPrefill fills the dialog from the typed text, the row brand/unit and its gross price', () => {
+  const prefill = buildQuickAddPrefill({
+    query: '  Máy khoan động lực Bosch GSB 600 \nCông suất 600W', brand: ' Bosch ', unit: 'Cái', grossPrice: 976320.4,
+  });
+  assert.deepEqual({ ...prefill, priceDate: undefined }, {
+    brand: 'Bosch', model: 'GSB 600', name: 'Máy khoan động lực Bosch GSB 600', unit: 'cái', priceRetail: 976320,
+    vatIncluded: true, contactOnly: false, priceDate: undefined,
+  });
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  assert.equal(prefill.priceDate, `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, 'local date like emptyPriceItem');
+
+  const empty = buildQuickAddPrefill();
+  assert.deepEqual([empty.brand, empty.model, empty.name, empty.unit, empty.priceRetail], ['', '', '', 'cái', 0]);
+  for (const grossPrice of [0, -5, null, undefined, 'abc', Number.NaN]) {
+    assert.equal(buildQuickAddPrefill({ query: 'x', grossPrice }).priceRetail, 0, String(grossPrice));
+  }
+  assert.equal(buildQuickAddPrefill({ query: 'x', unit: '  BỘ ' }).unit, 'bộ');
+  assert.equal(buildQuickAddPrefill({ query: 'x', unit: null, brand: null }).brand, '');
+
+  // The prefill is a valid PriceItemDialog form once merged over its defaults.
+  const { errors, item } = validatePriceItem({
+    sku: '', priceLabel: 'Liên hệ', hasWholesale: false, priceWholesale: 0, wholesaleMinQty: '', note: '', ...prefill,
+  });
+  assert.deepEqual(errors, {});
+  assert.equal(item.search_text, 'bosch gsb 600 may khoan dong luc bosch gsb 600');
+  assert.equal(item.price_retail, 976320);
 });
