@@ -1,5 +1,6 @@
 import dayjs from 'dayjs';
 import { numberToVietnamese } from './numberToVietnamese.js';
+import { formatCurrency } from './numberFormat.js';
 import { quotationCompany } from '../data/quotationCompany.js';
 
 export const QUOTATION_STATUSES = {
@@ -29,11 +30,52 @@ export const DEFAULT_TERMS = {
   validity: 'Trong vòng 10 ngày kể từ ngày báo giá.',
 };
 
+const newItemKey = () => globalThis.crypto?.randomUUID?.() || `item-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
 export const newItem = () => ({
-  key: globalThis.crypto?.randomUUID?.() || `item-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  key: newItemKey(),
   product_id: '', product_code: '', product_name: '', description: '',
   brand: '', quantity: 1, unit: 'Cái', unit_price: 0, vat_rate: DEFAULT_ITEM_VAT_RATE,
 });
+
+/** A copy of a product row that is saved as a new line (new key, no database id). */
+export function duplicateItem(item) {
+  const copy = { ...item, key: newItemKey() };
+  delete copy.id;
+  return copy;
+}
+
+/**
+ * Number typed or pasted in Vietnamese or US style: "2.500.000", "2,500,000",
+ * "2.500.000,5", "1,5", "1.5", "2.500.000 đ". Returns `fallback` when it is not a number.
+ */
+export function parseFlexibleNumber(value, fallback = 0) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
+  if (value === null || value === undefined) return fallback;
+  let text = String(value).toLowerCase().replace(/vnđ|vnd|đ|₫/g, '').replace(/\s+/g, '');
+  let negative = false;
+  if (text.startsWith('-')) {
+    negative = true;
+    text = text.slice(1);
+  }
+  if (!/^[\d.,]*\d[\d.,]*$/.test(text)) return fallback;
+
+  const lastDot = text.lastIndexOf('.');
+  const lastComma = text.lastIndexOf(',');
+  if (lastDot >= 0 && lastComma >= 0) {
+    // The separator that comes last is the decimal one; the other groups thousands.
+    const [thousands, decimal] = lastDot > lastComma ? [',', '.'] : ['.', ','];
+    text = text.split(thousands).join('').replace(decimal, '.');
+  } else if (lastDot >= 0) {
+    if (/^\d{1,3}(\.\d{3})+$/.test(text)) text = text.replace(/\./g, '');
+  } else if (lastComma >= 0) {
+    text = /^\d{1,3}(,\d{3})+$/.test(text) ? text.replace(/,/g, '') : text.replace(',', '.');
+  }
+
+  const number = Number(text);
+  if (!Number.isFinite(number)) return fallback;
+  return negative ? -number : number;
+}
 
 export function emptyQuotation(profile = {}, user = {}) {
   const safeProfile = profile || {};
@@ -105,7 +147,9 @@ export function calculateQuotation(data) {
     // Chiết khấu phân bổ theo tỷ lệ tiền hàng; phí vận chuyển không có thuế suất riêng nên không tính VAT.
     const keepRatio = subtotal > 0 ? (subtotal - discount) / subtotal : 0;
     const bases = new Map();
-    lines.forEach((line) => bases.set(line.rate, (bases.get(line.rate) || 0) + line.amount * keepRatio));
+    // Rows without an amount (e.g. the blank row) do not add an empty "VAT x%: 0" line.
+    lines.filter((line) => line.amount > 0)
+      .forEach((line) => bases.set(line.rate, (bases.get(line.rate) || 0) + line.amount * keepRatio));
     vatLines = [...bases.entries()].sort((a, b) => b[0] - a[0])
       .map(([rate, base]) => ({ rate, base: Math.round(base), amount: Math.round(base * rate / 100) }));
   }
@@ -115,6 +159,123 @@ export function calculateQuotation(data) {
     subtotal: Math.round(subtotal), discount: Math.round(discount), shipping: Math.round(shipping),
     vatMode: kind, vatExcluded: kind !== 'included', vatLines, preVat, vat, total, words: numberToVietnamese(total),
   };
+}
+
+const formatPercent = (value) => String(Number(value) || 0).replace('.', ',');
+
+/**
+ * The rows printed under the product table, shared by the print/preview sheet, PDF and Excel
+ * so that the product lines always add up to the total shown.
+ * preTotalRows: [{ key: 'subtotal' | 'discount' | 'shipping' | 'pre_vat' | 'vat_<rate>', label, value }]
+ * (the discount value is negative).
+ */
+export function buildSummaryRows(quotation, summary) {
+  const preTotalRows = [];
+  if (summary.discount > 0 || summary.shipping > 0) {
+    preTotalRows.push({ key: 'subtotal', label: 'TẠM TÍNH', value: summary.subtotal });
+    if (summary.discount > 0) {
+      preTotalRows.push({
+        key: 'discount',
+        label: quotation?.discount_type === 'percent' ? `CHIẾT KHẤU (${formatPercent(quotation.discount_value)}%)` : 'CHIẾT KHẤU',
+        value: -summary.discount,
+      });
+    }
+    if (summary.shipping > 0) preTotalRows.push({ key: 'shipping', label: 'PHÍ VẬN CHUYỂN', value: summary.shipping });
+  }
+  if (summary.vatExcluded) {
+    preTotalRows.push({ key: 'pre_vat', label: 'TỔNG TIỀN', value: summary.preVat });
+    summary.vatLines.forEach((line) => preTotalRows.push({ key: `vat_${line.rate}`, label: `VAT ${line.rate}%`, value: line.amount }));
+  }
+  return {
+    preTotalRows,
+    totalRow: { label: summary.vatExcluded ? 'TỔNG TIỀN ĐÃ GỒM VAT' : 'TỔNG CỘNG ĐÃ GỒM VAT', value: summary.total },
+    wordsText: `Bằng chữ: ${summary.words}`,
+  };
+}
+
+/** VAT rate (in %) that the unit price of `item` excludes under `vatMode` (0 = price includes VAT). */
+function excludedVatRate(vatMode, item) {
+  const kind = vatModeKind({ vat_mode: vatMode });
+  if (kind === 'common') return Number(vatMode);
+  if (kind === 'per_item') return itemVatRate(item);
+  return 0;
+}
+
+/**
+ * Re-price the rows after the VAT mode changed from `fromVatMode` to `toVatMode`
+ * (raw vat_mode values: 'included' | '5' | '8' | '10' | 'per_item'). The gross price
+ * (VAT included) is kept in `source_gross_price`, so going 8% → 10% → included comes back
+ * to the exact original price instead of drifting through repeated rounding. The stored
+ * gross is only trusted while it still yields the current price under the old mode: after
+ * "Giữ nguyên" (mode changed, prices kept) or a per-item rate edit it is stale and ignored.
+ * @returns {{ items: Array<Object>, changedCount: number }}
+ */
+export function convertItemsForVatMode(items, fromVatMode, toVatMode) {
+  let changedCount = 0;
+  const nextItems = (items || []).map((item) => {
+    const unitPrice = Number(item.unit_price) || 0;
+    if (unitPrice <= 0) return item;
+    const oldRate = excludedVatRate(fromVatMode, item);
+    const newRate = excludedVatRate(toVatMode, item);
+    if (oldRate === newRate) return item;
+    const sourceGross = Number(item.source_gross_price) || 0;
+    const sourceMatches = sourceGross > 0 && Math.round(sourceGross / (1 + oldRate / 100)) === Math.round(unitPrice);
+    const gross = sourceMatches ? sourceGross : Math.round(unitPrice * (1 + oldRate / 100));
+    const nextPrice = newRate === 0 ? Math.round(gross) : Math.round(gross / (1 + newRate / 100));
+    changedCount += 1;
+    return { ...item, unit_price: nextPrice, source_gross_price: Math.round(gross) };
+  });
+  return { items: nextItems, changedCount };
+}
+
+const formatQuantity = (value) => new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 }).format(Number(value) || 0);
+const hasProductContent = (item) => Boolean(String(item?.product_name || '').trim() || String(item?.description || '').trim());
+
+/**
+ * Plain-text summary to paste into Zalo/chat. Never includes the internal `note`.
+ */
+export function formatQuotationZaloText(quotation, summary) {
+  const money = (value) => `${formatCurrency(value)} đ`;
+  const date = dayjs(quotation.quotation_date);
+  const lines = [
+    `BÁO GIÁ — ${quotationCompany.name}`,
+    `Số BG: ${quotation.quotation_no || 'Bản nháp (chưa cấp số)'} | Ngày: ${date.isValid() ? date.format('DD/MM/YYYY') : '—'}`,
+    `Khách hàng: ${String(quotation.customer_name || '').trim() || '—'}`,
+    '',
+  ];
+
+  // Blank rows are skipped, unless they carry an amount (the totals below include them).
+  const lineAmount = (item) => (Number(item.quantity) || 0) * (Number(item.unit_price) || 0);
+  (quotation.items || []).filter((item) => hasProductContent(item) || lineAmount(item) > 0).forEach((item, index) => {
+    const name = String(item.product_name || item.description || '').trim() || '(Chưa đặt tên)';
+    const brand = String(item.brand || '').trim();
+    const quantity = Number(item.quantity) || 0;
+    const unitPrice = Number(item.unit_price) || 0;
+    const unit = String(item.unit || '').trim();
+    const vat = summary.vatMode === 'per_item' ? ` | VAT ${itemVatRate(item)}%` : '';
+    lines.push(`${index + 1}. ${name}${brand ? ` (${brand})` : ''} — ${formatQuantity(quantity)}${unit ? ` ${unit}` : ''} × ${formatCurrency(unitPrice)} = ${money(quantity * unitPrice)}${vat}`);
+  });
+
+  lines.push('');
+  if (summary.discount > 0 || summary.shipping > 0) lines.push(`Tạm tính: ${money(summary.subtotal)}`);
+  if (summary.discount > 0) {
+    const percent = quotation.discount_type === 'percent' ? ` (${formatPercent(quotation.discount_value)}%)` : '';
+    lines.push(`Chiết khấu${percent}: -${money(summary.discount)}`);
+  }
+  if (summary.shipping > 0) lines.push(`Phí vận chuyển: ${money(summary.shipping)}`);
+  if (summary.vatExcluded) {
+    lines.push(`Tổng tiền chưa VAT: ${money(summary.preVat)}`);
+    summary.vatLines.forEach((line) => lines.push(`VAT ${line.rate}%: ${money(line.amount)}`));
+  } else {
+    lines.push('VAT: Đã bao gồm');
+  }
+  lines.push(`TỔNG CỘNG: ${money(summary.total)}`);
+  lines.push(`Bằng chữ: ${summary.words}`);
+  const validity = String(quotation.terms?.validity || '').trim();
+  if (validity) lines.push(`Hiệu lực: ${validity}`);
+  const preparedBy = [quotation.prepared_by_name, quotation.prepared_by_phone].map((value) => String(value || '').trim()).filter(Boolean);
+  if (preparedBy.length) lines.push(`Người báo giá: ${preparedBy.join(' · ')}`);
+  return lines.join('\n');
 }
 
 export function validateQuotation(data, draft = false) {
@@ -206,6 +367,13 @@ export function copyQuotationForNew(source, profile, user) {
       vat_rate: itemVatRate(item),
     })),
   };
+}
+
+export const QUOTATION_LIST_PATH = '/bao-gia-minh-triet';
+
+/** The list URL (with its filter query) to return to from the editor; anything else falls back. */
+export function quotationListReturnPath(value, fallback = QUOTATION_LIST_PATH) {
+  return typeof value === 'string' && /^\/bao-gia-minh-triet(?:\?[^#]*)?$/.test(value) ? value : fallback;
 }
 
 export function fileSlug(value) {

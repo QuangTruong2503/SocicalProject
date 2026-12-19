@@ -73,13 +73,22 @@
 .formGrid label, .terms label, .formColumn label { display: flex; flex-direction: column; gap: 8px; font-size: 13px; font-weight: 600; color: var(--color-text-secondary); }
 .span2 { grid-column: span 2; }
 .twoColGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
-.formColumn { display: flex; flex-direction: column; gap: 16px; }
+.formColumn { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.pairRow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.pairRow .readonlyField b { min-height: 46px; box-sizing: border-box; display: flex; align-items: center; }
+/* The note fills the right column so both columns of the first card end together. */
+.noteField { flex: 1 1 auto; }
+.noteField textarea { flex: 1 1 auto; min-height: 120px !important; }
+.noteField .hint { margin: 0; font-weight: 500; }
+.formGrid.threeColGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hiddenInput { display: none; }
 .columnTitle { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #166534; font-weight: 700; }
 
 .formGrid input, .formGrid select, .formGrid textarea,
 .formColumn input, .formColumn select, .formColumn textarea,
 .terms textarea, .filters input, .filters select,
-.itemsTable input, .itemsTable textarea {
+.itemsTable input, .itemsTable textarea,
+.adjustments input, .adjustments select {
   width: 100%;
   box-sizing: border-box;
   min-height: 46px;
@@ -94,7 +103,8 @@
 .formGrid textarea, .formColumn textarea, .terms textarea, .itemsTable textarea { resize: vertical; min-height: 72px; }
 .formGrid input:focus, .formGrid select:focus, .formGrid textarea:focus,
 .formColumn input:focus, .formColumn select:focus, .formColumn textarea:focus,
-.terms textarea:focus, .itemsTable input:focus, .itemsTable textarea:focus {
+.terms textarea:focus, .itemsTable input:focus, .itemsTable textarea:focus,
+.adjustments input:focus, .adjustments select:focus {
   outline: none; border-color: #16803d; box-shadow: 0 0 0 3px rgba(22, 163, 74, .16);
 }
 .formGrid small, .formColumn small, .itemsTable small, .error { color: #ef4444; font-size: 12px; }
@@ -199,11 +209,19 @@
   width: 100%; min-height: 46px; border: 1px solid var(--color-border); border-radius: 6px; padding: 0 10px;
   background: var(--color-surface); color: var(--color-text); font: inherit;
 }
-.totalsRow { display: flex; justify-content: flex-end; margin-top: 18px; }
+.totalsRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+  margin-top: 18px;
+}
 .totalsCard {
   width: 100%;
   max-width: 380px;
   min-width: 280px;
+  margin-left: auto;
   box-sizing: border-box;
   border: 1px solid var(--color-border);
   background: rgba(34, 197, 94, .06);
@@ -264,6 +282,22 @@
   border-radius: 6px !important;
 }
 .exportMenuList button:hover:not(:disabled) { background: var(--color-nav-hover) !important; transform: none !important; }
+.menuAlignLeft { left: 0; right: auto; }
+
+/* ── One-click VAT conversion offer (under the VAT mode switch) ── */
+.vatPromptBanner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+  margin: -4px 0 14px; padding: 10px 14px;
+  border: 1px solid rgba(245, 158, 11, .4); border-radius: 8px;
+  background: rgba(245, 158, 11, .1); color: var(--color-text); font-size: 14px; line-height: 1.5;
+}
+.vatPromptBanner > svg { flex-shrink: 0; color: #b45309; }
+.vatPromptBanner > span { flex: 1 1 300px; }
+.vatPromptBanner .bannerActions button { min-height: 36px; }
+
+/* ── Product row actions ── */
+.rowIconActions { display: flex; gap: 6px; justify-content: flex-end; }
+.cloneRow { color: #166534 !important; }
 
 button.collapsibleHeader { display: flex; align-items: center; justify-content: space-between; width: 100%; background: none; border: none; padding: 0; margin: 0 0 16px; cursor: pointer; color: inherit; font: inherit; text-align: left; }
 .collapsibleHeader h2 { margin: 0; }
@@ -306,6 +340,58 @@ button.collapsibleHeader { display: flex; align-items: center; justify-content: 
   .totalsCard { max-width: none; }
 }
 
+@media (max-width: 1100px) {
+  .formGrid.threeColGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ── Phones and small tablets: product rows become cards, totals stack ── */
+@media (max-width: 768px) {
+  .sectionTitle { flex-direction: column; align-items: stretch; gap: 12px; }
+  .sectionTitleActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sectionTitleActions > button, .sectionTitleActions .exportMenu > button { width: 100%; justify-content: center; }
+  .sectionTitleActions .exportMenuList { right: auto; left: 0; }
+
+  .totalsRow { flex-direction: column; align-items: stretch; }
+  .totalsRow .adjustments { flex: 0 0 auto; max-width: none; }
+  .totalsCard { max-width: none; min-width: 0; margin-left: 0; }
+
+  .itemsTableWrap { overflow: visible; border: 0; border-radius: 0; }
+  .itemsTable { display: block; min-width: 0; }
+  .itemsTable thead { display: none; }
+  .itemsTable tbody, .itemsTable tfoot, .itemsTable tfoot tr { display: block; }
+  .itemsTable tbody tr {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px;
+    margin-bottom: 12px; padding: 12px; border: 1px solid var(--color-border); border-radius: 10px;
+    background: var(--color-surface);
+  }
+  .itemsTable tbody td { display: block; min-width: 0; padding: 0; border: 0; background: transparent; }
+  .itemsTable tbody tr:hover td { background: transparent; }
+  .itemsTable tbody td[data-label]::before {
+    content: attr(data-label); display: block; margin-bottom: 4px;
+    font-size: 12px; font-weight: 600; color: var(--color-text-secondary);
+  }
+  .itemsTable td.dragHandle { display: none; }
+  .itemsTable td.indexCell { grid-column: 1; grid-row: 1; align-self: center; text-align: left; color: #166534; }
+  [data-theme="dark"] .itemsTable td.indexCell { color: #4ade80; }
+  .itemsTable tbody td.indexCell[data-label]::before { content: 'Sản phẩm #'; display: inline; margin: 0; font-size: inherit; font-weight: inherit; color: inherit; }
+  .itemsTable td.rowActionsCell { grid-column: 2; grid-row: 1; align-self: center; }
+  .itemsTable td.productCell { grid-column: 1 / -1; }
+  .itemsTable td.money { align-self: end; text-align: left !important; font-size: 15px; }
+  .itemsTable td.vatCell { min-width: 0; }
+  .itemsTable input, .itemsTable textarea, .vatCell select { min-height: 42px; }
+  .itemsTable tr.dragging td { background: transparent !important; }
+  .itemsTable tr.dragging { opacity: .5; }
+  .itemsTable tfoot td.addRow { display: block; border: 1px dashed var(--color-border); border-radius: 10px; }
+  .itemsTable tfoot td.addRow button { width: 100% !important; justify-content: center; }
+}
+
+@media (max-width: 560px) {
+  .pairRow { grid-template-columns: 1fr; }
+  .formGrid.threeColGrid { grid-template-columns: 1fr; }
+  .vatPromptBanner .bannerActions { width: 100%; }
+  .vatPromptBanner .bannerActions button { flex: 1 1 0; justify-content: center; }
+}
+
 @media print {
   @page { size: A4 portrait; margin: 0; }
   .printSheet { position: static !important; left: auto !important; width: 210mm !important; min-height: 297mm !important; }
@@ -322,7 +408,7 @@ button.collapsibleHeader { display: flex; align-items: center; justify-content: 
 [data-theme="dark"] .outlineAction {
   color: #4ade80;
 }
-[data-theme="dark"] .outlineAction { border-color: #4ade80 !important; }
+[data-theme="dark"] .outlineAction { color: #4ade80 !important; border-color: #4ade80 !important; }
 [data-theme="dark"] .inputWithButton button:hover:not(:disabled) { border-color: #4ade80; }
 [data-theme="dark"] .totalsCard .grand { border-top-color: #4ade80; }
 [data-theme="dark"] .addRow button { border-color: rgba(74, 222, 128, .5); }
@@ -336,6 +422,10 @@ button.collapsibleHeader { display: flex; align-items: center; justify-content: 
   color: #f87171 !important;
 }
 [data-theme="dark"] .outlineAction.danger { color: #f87171 !important; border-color: #f87171 !important; }
+[data-theme="dark"] .cloneRow { color: #4ade80 !important; }
+[data-theme="dark"] .vatPromptBanner { background: rgba(251, 191, 36, .12); border-color: rgba(251, 191, 36, .35); }
+[data-theme="dark"] .vatPromptBanner > svg { color: #fbbf24; }
+[data-theme="dark"] .comboList li:hover, [data-theme="dark"] .comboActive { background: rgba(74, 222, 128, .14); }
 
 /* Minh Triet quotation print/preview template — always renders as white paper,
    independent of the app theme, since it represents a printed A4 document. */
@@ -377,6 +467,8 @@ button.collapsibleHeader { display: flex; align-items: center; justify-content: 
 .invoiceTotalValue { background: #146c3a; color: #fff; font-weight: 700; text-align: center !important; font-size: 12px; padding: 10px 14px !important; }
 .invoiceSubtotalLabel { text-align: right !important; font-weight: 700; padding: 8px 14px !important; background: #f4faf6; }
 .invoiceSubtotalValue { font-weight: 700; text-align: center !important; padding: 8px 14px !important; background: #f4faf6; }
+/* Printed paper: always white with dark text, whatever the app theme. */
+.invoiceWordsRow td { text-align: left !important; font-style: italic; font-size: 11px; color: #374151; background: #fff; padding: 8px 14px !important; border-top: 1px solid #e9f3ec; }
 
 .invoiceTermsSection { margin: 20px 0; }
 .invoiceTermsSection h3 { margin: 0 0 10px; font-size: 13px; font-weight: 700; letter-spacing: .03em; color: #17191f; }
@@ -440,21 +532,35 @@ button.collapsibleHeader { display: flex; align-items: center; justify-content: 
 .readonlyField { display: flex; flex-direction: column; gap: 8px; font-size: 13px; font-weight: 600; color: var(--color-text-secondary); }
 .readonlyField b { padding: 10px 12px; border: 1px dashed var(--color-border); border-radius: 8px; color: var(--color-text); font-weight: 700; }
 
-/* ── Customer autocomplete ── */
+/* ── Customer autocomplete (list rendered in a portal on <body>) ── */
 .combo { position: relative; }
 .combo input { width: 100%; box-sizing: border-box; }
-.comboList {
-  position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; right: 0; max-height: 300px; overflow-y: auto;
-  margin: 0; padding: 4px; list-style: none; border: 1px solid var(--color-border); border-radius: 8px;
-  background: var(--color-surface); box-shadow: var(--shadow-lg);
+.combo input.comboInputWithClear { padding-right: 70px; }
+.comboClear {
+  position: absolute; top: 50%; right: 6px; transform: translateY(-50%);
+  width: 30px; height: 30px; padding: 0 !important; border: 0 !important; border-radius: 6px !important;
+  display: inline-flex !important; align-items: center; justify-content: center;
+  background: transparent !important; color: var(--color-text-secondary) !important; cursor: pointer; box-shadow: none !important;
 }
-.comboList li { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: var(--color-text); }
+.comboClear:hover { background: var(--color-nav-hover) !important; color: var(--color-text) !important; }
+.comboSpinner { position: absolute; top: 50%; right: 40px; transform: translateY(-50%); display: inline-flex; color: var(--color-text-secondary); pointer-events: none; }
+.comboPopover {
+  position: fixed; z-index: 1200; overflow-y: auto; box-sizing: border-box; padding: 4px;
+  border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface); color: var(--color-text);
+  box-shadow: var(--shadow-lg); font-size: 14px;
+}
+.comboHeader { display: flex; align-items: center; gap: 6px; padding: 6px 10px 4px; font-size: 12px; font-weight: 700; color: var(--color-text-secondary); text-transform: uppercase; letter-spacing: .04em; }
+.comboState { padding: 8px 10px; font-size: 13px; color: var(--color-text-secondary); }
+.comboList { margin: 0; padding: 0; list-style: none; }
+.comboListBusy { opacity: .6; }
+.comboList li { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 6px; cursor: pointer; color: var(--color-text); }
 .comboList li:hover, .comboActive { background: rgba(34, 197, 94, .12); }
 .comboList small { color: var(--color-text-secondary); font-size: 12px; font-weight: 500; }
 
 /* ── Money inputs, discount/shipping ── */
 .moneyInput { text-align: right; font-variant-numeric: tabular-nums; }
-.adjustments { display: flex; flex-direction: column; gap: 12px; min-width: 240px; max-width: 320px; }
+.adjustments { display: flex; flex-direction: column; gap: 12px; flex: 1 1 260px; width: 100%; min-width: 0; max-width: 340px; }
+.adjustments input, .adjustments select { min-height: 42px; padding: 9px 12px; }
 .adjustments label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; color: var(--color-text-secondary); }
 .adjustments input { text-align: right; font-variant-numeric: tabular-nums; }
 .adjustments .inputWithButton select { width: 76px; flex-shrink: 0; }
@@ -475,12 +581,52 @@ button.collapsibleHeader { display: flex; align-items: center; justify-content: 
 .dialogActions .primary { border-color: #166534 !important; }
 .dangerAction { background: #b91c1c !important; color: #fff !important; border-color: #b91c1c !important; }
 
+/* ── "Dán từ bảng tính" dialog ── */
+.pasteDialog { display: flex; flex-direction: column; gap: 10px; }
+.pasteLabel { display: flex; flex-direction: column; gap: 8px; font-size: 13px; font-weight: 600; color: var(--color-text-secondary); }
+.pasteLabel textarea {
+  width: 100%; box-sizing: border-box; min-height: 140px; resize: vertical; padding: 10px 12px;
+  border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-surface); color: var(--color-text);
+  font: 13px/1.5 'JetBrains Mono', ui-monospace, monospace; tab-size: 12;
+}
+.pasteLabel textarea:focus { outline: none; border-color: #16803d; box-shadow: 0 0 0 3px rgba(22, 163, 74, .16); }
+.pasteDialog .hint { margin: 0; line-height: 1.6; }
+.pasteCount { margin: 0; font-size: 13px; font-weight: 700; color: var(--color-text); }
+.pastePreview { max-height: 280px; overflow: auto; border: 1px solid var(--color-border); border-radius: 8px; }
+.pastePreview table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.pastePreview th, .pastePreview td { padding: 7px 10px; border-bottom: 1px solid var(--color-border); text-align: left; vertical-align: top; }
+.pastePreview th { position: sticky; top: 0; background: var(--color-nav-hover); font-size: 12px; color: var(--color-text-secondary); white-space: nowrap; }
+.pastePreview td small { display: block; color: var(--color-text-secondary); font-size: 12px; }
+.pastePreview tr:last-child td { border-bottom: 0; }
+.pasteDialog .dialogActions { margin-top: 6px; }
+
 /* ── List: stats, filters, table, paging ── */
 .statGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 18px; }
 .statTile {
-  display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border: 1px solid var(--color-border);
+  display: flex; flex-direction: column; border: 1px solid var(--color-border);
   border-radius: 12px; background: var(--color-surface); box-shadow: var(--shadow-hover);
+  transition: border-color .16s ease, background .16s ease;
 }
+/* Each tile is a filter toggle (aria-pressed); the whole tile is the click target. */
+.statTileButton {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%; box-sizing: border-box;
+  padding: 14px 16px; border: 0; border-radius: 12px; background: none; color: inherit; font: inherit;
+  text-align: left; cursor: pointer;
+}
+.statTileButton:hover { background: var(--color-nav-hover); }
+.statTileButton:focus-visible, .statTileChip:focus-visible { outline: 2px solid #16803d; outline-offset: 2px; }
+.statTileActive { border-color: #166534; background: rgba(34, 197, 94, .06); box-shadow: inset 0 0 0 1px #166534; }
+.statTileActive .statTileButton > span { color: #166534; }
+.statTileChip {
+  align-self: flex-start; margin: -6px 16px 12px; padding: 3px 10px; border: 1px solid var(--color-border);
+  border-radius: 9999px; background: var(--color-surface); color: var(--color-text-secondary);
+  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.statTileChip:hover { border-color: #166534; color: var(--color-text); }
+.statTileChip[aria-pressed="true"] { background: #166534; border-color: #166534; color: #fff; }
+[data-theme="dark"] .statTileActive { border-color: #4ade80; box-shadow: inset 0 0 0 1px #4ade80; background: rgba(74, 222, 128, .08); }
+[data-theme="dark"] .statTileActive .statTileButton > span { color: #4ade80; }
+[data-theme="dark"] .statTileChip:hover { border-color: #4ade80; }
 .statTile span { font-size: 12px; color: var(--color-text-secondary); font-weight: 600; }
 .statTile strong { font-size: 22px; font-variant-numeric: tabular-nums; }
 .statTile small { font-size: 12px; color: var(--color-text-secondary); }
@@ -531,6 +677,10 @@ th.money .sortButton { flex-direction: row-reverse; }
 
 @media (max-width: 560px) {
   .statGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .statTile { padding: 10px 12px; }
+  .statTileButton { padding: 10px 12px; }
+  .statTileChip { margin: -4px 12px 10px; }
   .statTile strong { font-size: 18px; overflow-wrap: anywhere; }
+  .listFilters > input[type="search"], .listFilters > select { flex: 1 1 100%; width: 100%; }
+  .listFilters .dateFilter { flex: 1 1 calc(50% - 5px); min-width: 0; }
+  .listFilters .dateFilter input { width: 100%; min-width: 0; }
 }

@@ -8,7 +8,10 @@ export const ACTIVE = '11111111-1111-4111-8111-111111111111';
 export const SUSPENDED = '22222222-2222-4222-8222-222222222222';
 export const SUSPENDED_ADMIN = '44444444-4444-4444-8444-444444444444';
 
-const MIGRATIONS = ['20261218030305_price_list.sql', '20261218041755_price_list_admin.sql', '20261218140000_price_list_proposals.sql'];
+const MIGRATIONS = [
+  '20261218030305_price_list.sql', '20261218041755_price_list_admin.sql', '20261218140000_price_list_proposals.sql',
+  '20261219033524_price_list_user_create.sql',
+];
 const migrations = await Promise.all(MIGRATIONS.map((name) => readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8')));
 
 export const item = (model, overrides = {}) => ({

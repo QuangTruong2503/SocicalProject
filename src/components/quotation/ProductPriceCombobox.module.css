@@ -305,6 +305,43 @@
   background: var(--ppc-accent-soft);
 }
 
+.addNewBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px solid var(--ppc-accent-border);
+  border-radius: 6px;
+  background: var(--ppc-accent-soft);
+  color: var(--ppc-accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.addNewBtn:hover,
+.footerAddBtn:hover {
+  background: var(--ppc-wholesale-hover);
+}
+
+.addNewBtn:focus-visible,
+.footerAddBtn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.addNewBtn svg,
+.footerAddBtn svg {
+  flex: 0 0 auto;
+  font-size: 0.85em;
+}
+
 .popoverFooter {
   display: flex;
   align-items: center;
@@ -317,9 +354,34 @@
   font-size: 11px;
 }
 
+.footerAddBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 3px 9px;
+  border: 1px solid var(--ppc-accent-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--ppc-accent-text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
 @media (max-width: 640px) {
-  .popoverFooter {
+  /* Keyboard hints are useless on touch; the add button must stay reachable. */
+  .popoverFooterHintsOnly,
+  .footerHint {
     display: none;
+  }
+
+  .footerAddBtn {
+    min-height: 32px;
+    padding: 5px 12px;
   }
 }
 

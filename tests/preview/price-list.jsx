@@ -1,6 +1,8 @@
 // Isolated browser QA entry for /bang-gia and /admin/bang-gia. Never imported by the production app.
 // Emulates price_list_items / price_list_syncs / price_list_changes and the price list RPCs in memory,
 // over rows from bang-gia.csv. Add ?role=user to view as a non-admin.
+// Also mounts the new-quotation pages (/bao-gia-minh-triet/tao-moi, /bao-gia-knm) to check the
+// "+ Thêm … vào bảng giá" quick add (price_list_user_create); saving a quotation is not emulated.
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
@@ -8,6 +10,8 @@ import { HelmetProvider } from 'react-helmet-async';
 import { ToastContainer } from 'react-toastify';
 import PriceList from '../../src/pages/PriceList/PriceList.jsx';
 import AdminPriceListPage from '../../src/pages/Admin/AdminPriceListPage.jsx';
+import Quotation from '../../src/pages/Quotation/Quotation.jsx';
+import QuotationKnm from '../../src/pages/QuotationKnm/QuotationKnm.jsx';
 import { AuthContext } from '../../src/context/authContext.js';
 import '../../src/styles/App.css';
 import 'react-toastify/dist/ReactToastify.css';
@@ -37,8 +41,10 @@ const publicRow = (row) => Object.fromEntries(Object.entries(row).filter(([key])
 const diff = (before, after) => Object.fromEntries(FIELDS
   .filter((field) => (before[field] ?? null) !== (after[field] ?? null))
   .map((field) => [field, [before[field] ?? null, after[field] ?? null]]));
+const role = new URLSearchParams(window.location.search).get('role') === 'user' ? 'user' : 'admin';
+const actorName = role === 'user' ? 'Nhân viên (preview)' : 'Quản trị (preview)';
 const log = (item, action, delta) => changes.push({
-  id: nextChangeId++, item_id: item.id, action, actor_name: 'Quản trị (preview)', changes: delta, created_at: new Date().toISOString(),
+  id: nextChangeId++, item_id: item.id, action, actor_name: actorName, changes: delta, created_at: new Date().toISOString(),
 });
 
 function locked(id, token) {
@@ -81,6 +87,17 @@ globalThis.__priceRpc = async (name, args = {}) => {
     log(row, 'update', delta);
     return { data: publicRow(row), error: null };
   }
+  if (name === 'price_list_user_create') {
+    // Any active account; only keys that do not exist yet (active or not).
+    const data = args.p_item;
+    const other = items.find((item) => keyOf(item) === keyOf(data));
+    if (other) return fail('23505', `Đã có mã ${other.brand} ${other.sku || other.model} trong bảng giá${other.is_active ? '' : ' (đang ngưng bán)'}.`);
+    const row = { ...data, id: nextItemId++, is_active: true, is_manual: true, manual_at: stamp(), last_sync_id: null, updated_at: stamp() };
+    items.push(row);
+    log(row, 'create', diff({}, row));
+    return { data: publicRow(row), error: null };
+  }
+  if (role !== 'admin' && name.startsWith('admin_')) return fail('42501', 'Chỉ quản trị viên mới được sửa bảng giá.');
   if (name === 'admin_price_list_set_active') {
     const [row, error] = locked(args.p_id, args.p_expected_updated_at);
     if (error) return error;
@@ -152,6 +169,7 @@ globalThis.__priceTable = async (args) => {
     const [from, to] = args.range || [0, list.length - 1];
     return { data: list.slice(from, to + 1), count: list.length, error: null };
   }
+  if (args.table === 'knm_company_assets') return { data: [], error: null };
   if (args.table === 'price_list_syncs') {
     return { data: { id: 'preview', total_rows: items.length, inserted: items.length, updated: 0, deactivated: 0, finished_at: initialStamp }, error: null };
   }
@@ -170,8 +188,10 @@ globalThis.__priceTable = async (args) => {
   return { data: rows.slice(from, to + 1).map(publicRow), count: rows.length, error: null };
 };
 
-const role = new URLSearchParams(window.location.search).get('role') === 'user' ? 'user' : 'admin';
-const auth = { profile: { id: ADMIN_ID, role, status: 'active', full_name: 'Quản trị (preview)' } };
+const auth = {
+  user: { id: ADMIN_ID, email: 'preview@example.invalid' },
+  profile: { id: ADMIN_ID, role, status: 'active', full_name: actorName },
+};
 const link = { marginRight: 16, color: 'inherit' };
 
 createRoot(document.getElementById('root')).render(
@@ -181,10 +201,13 @@ createRoot(document.getElementById('root')).render(
         <p style={{ margin: 0, padding: '8px 24px', fontSize: 12, color: '#64748b' }}>
           Môi trường kiểm thử cục bộ · dữ liệu từ bang-gia.csv · không kết nối database thật · vai trò: {role}
           {' · '}<NavLink to="/bang-gia" style={link}>/bang-gia</NavLink><NavLink to="/admin/bang-gia" style={link}>/admin/bang-gia</NavLink>
+          <NavLink to="/bao-gia-minh-triet/tao-moi" style={link}>/bao-gia-minh-triet/tao-moi</NavLink><NavLink to="/bao-gia-knm" style={link}>/bao-gia-knm</NavLink>
         </p>
         <Routes>
           <Route path="/bang-gia" element={<PriceList />} />
           <Route path="/admin/bang-gia" element={<main style={{ maxWidth: 1360, margin: '0 auto', padding: '24px' }}><AdminPriceListPage /></main>} />
+          <Route path="/bao-gia-minh-triet/tao-moi" element={<Quotation />} />
+          <Route path="/bao-gia-knm" element={<QuotationKnm />} />
         </Routes>
         <ToastContainer />
       </AuthContext.Provider>

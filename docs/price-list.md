@@ -1,11 +1,12 @@
 # Bảng giá (`/bang-gia`)
 
-Trang tra cứu giá cho mọi tài khoản đang hoạt động. Dữ liệu lấy từ `bang-gia.csv` (Zalo_NoiBo) và được đẩy lên Supabase bằng script. Người dùng thường chỉ xem; quản trị viên thêm, sửa và ngưng bán ở `/admin/bang-gia` (xem mục 5).
+Trang tra cứu giá cho mọi tài khoản đang hoạt động. Dữ liệu lấy từ `bang-gia.csv` (Zalo_NoiBo) và được đẩy lên Supabase bằng script. Mọi tài khoản đang hoạt động được **thêm mã mới** (xem mục 7); chỉ quản trị viên được sửa, ngưng bán và mở bán ở `/admin/bang-gia` (xem mục 5).
 
 | Thành phần | File |
 |---|---|
 | Migration (2 bảng, RLS, RPC) | `supabase/migrations/20261218030305_price_list.sql` |
 | Migration quản trị (Nhập tay, lịch sử, RPC admin) | `supabase/migrations/20261218041755_price_list_admin.sql` |
+| Migration thêm nhanh mã mới (mọi tài khoản đang hoạt động) | `supabase/migrations/20261219033524_price_list_user_create.sql` |
 | Đọc và chuẩn hóa CSV, hàm tìm kiếm | `src/utils/priceListCsv.js` |
 | Script đồng bộ | `scripts/sync-price-list.mjs` (`npm run sync:price-list`) |
 | Service và trang | `src/services/priceListService.js`, `src/pages/PriceList/` |
@@ -19,6 +20,7 @@ Trang tra cứu giá cho mọi tài khoản đang hoạt động. Dữ liệu l�
 - **"Giá chưa VAT tính theo: VAT 8% / VAT 10%"** chọn thuế suất. Trình duyệt nhớ lựa chọn (localStorage `priceList.vatRate.v1`), mặc định 8%.
 - Cách tính giá chưa VAT: lấy giá gồm VAT chia (1 + thuế suất), **làm tròn tới nghìn đồng**. Ví dụ 976.000 ra 904.000 với VAT 8%, ra 887.000 với VAT 10%. Logic nằm ở `src/utils/priceListCopy.js`.
 - Dòng không có giá ("Liên hệ") chỉ chép được *Dòng gồm VAT*.
+- Mọi tài khoản đang hoạt động thấy nút **Thêm mã** ở đầu trang. Khi tìm không ra, trang hiện thêm nút **Thêm "<từ khóa>" vào bảng giá** (xem mục 7).
 - Quản trị viên thấy thêm nút **Sửa** ở mỗi dòng và nút **Quản trị bảng giá** ở đầu trang.
 
 ## 1. Đưa migration lên Supabase (làm một lần)
@@ -136,7 +138,7 @@ Chỉ tài khoản `role = 'admin'` đang hoạt động mới dùng được. M
 
 ### Quy tắc "Nhập tay"
 
-Dòng admin thêm, sửa, ngưng bán hoặc mở bán được đánh dấu **Nhập tay** (`is_manual`). Với các dòng này, đồng bộ CSV:
+Dòng admin thêm, sửa, ngưng bán hoặc mở bán, và mã nhân viên thêm nhanh (mục 7), được đánh dấu **Nhập tay** (`is_manual`). Với các dòng này, đồng bộ CSV:
 - **không ghi đè** giá và thông tin, **không ngưng bán**, **không mở bán lại**;
 - không tính chúng vào ngưỡng 20%;
 - in ra số dòng bị bỏ qua và tối đa 20 dòng có giá/tên khác CSV, ví dụ `Bosch GSB 600 [06011A03K0]: web 1.020.000 · CSV 976.000`.
@@ -209,3 +211,21 @@ Giá đề xuất làm tròn tới nghìn đồng. Nếu bằng giá bảng thì
 - **Tự đóng**: lần tổng hợp sau không còn đủ điều kiện, ví dụ CSV đã sửa giá hoặc đơn đã ra khỏi 30 ngày. Lần chạy không đọc được dòng nào thì không đóng gì.
 
 **Thứ tự triển khai:** chạy migration `20261218140000_price_list_proposals.sql` (sau 2 migration ở trên), rồi chạy `npm run price:proposals` một lần để kiểm tra. Từ đó, lượt quét 17:00 của Zalo_NoiBo tự chạy script này.
+
+## 7. Thêm nhanh mã mới (mọi tài khoản đang hoạt động)
+
+Nhân viên gặp mã chưa có trong bảng giá thì thêm thẳng vào `price_list_items`, không cần qua tab Đề xuất giá. Mã dùng được ngay cho báo giá đang soạn và cho mọi lần tra cứu sau.
+
+| Nơi bấm | Nút |
+|---|---|
+| Báo giá Minh Triết (`/bao-gia-minh-triet/...`), ô **Tên sản phẩm** | Gõ tên hoặc mã. Không có kết quả thì bấm **+ Thêm "…" vào bảng giá**. Có kết quả nhưng không đúng mã thì bấm **+ Thêm mã mới** ở chân danh sách gợi ý. |
+| Báo giá KNM (`/bao-gia-knm`), dòng 1 của ô **Tên và mô tả** | Như trên. Chỉ dòng 1 được dùng làm tên. |
+| `/bang-gia` | **Thêm mã** ở đầu trang, hoặc **Thêm "…" vào bảng giá** khi tìm không ra. |
+
+- Dialog điền sẵn: **Tên** là dòng 1 vừa gõ, **Model** đoán từ tên (vd. `Máy khoan Bosch GSB 600` → `GSB 600`; thông số như `600W`, `18V`, `10mm` bị bỏ qua; không chắc thì để trống cho người dùng nhập), **Hãng** và **ĐVT** lấy từ dòng báo giá (ở `/bang-gia` lấy hãng đang lọc), **Giá lẻ** là đơn giá **gồm VAT** của dòng (báo giá đang chia VAT thì cộng VAT vào), ngày giá là hôm nay. Logic ở `guessModelFromProductText` và `buildQuickAddPrefill` trong `src/utils/priceListSuggestions.js`.
+- Lưu xong, dòng báo giá tự điền tên, hãng, ĐVT và đơn giá như khi chọn từ gợi ý (tự tách VAT nếu báo giá đang ở chế độ chưa gồm VAT). Ở KNM, dòng 2 trở đi của mô tả được giữ nguyên. Gợi ý bảng giá được xóa cache nên tìm thấy mã mới ngay.
+- Máy chủ dùng RPC `price_list_user_create` (kiểm tra `public.is_active_user()`). Mã mới được đánh dấu **Nhập tay** (đồng bộ CSV không ghi đè, không ngưng bán) và ghi lịch sử `price_list_changes` với `action = 'create'` và tên người thêm. Quản trị viên xem ở `/admin/bang-gia`, lọc **Nhập tay**, mở **Lịch sử**.
+- Quyền tối thiểu: tài khoản thường **chỉ tạo được mã chưa từng có**. Trùng khóa (hãng + mã hàng, nếu không có mã hàng thì model), kể cả với mã đang ngưng bán, bị từ chối với lỗi `23505` ("Đã có mã … trong bảng giá (đang ngưng bán)"). Không sửa, ngưng bán, mở bán lại hay "Theo lại CSV" được; không có quyền ghi thẳng vào bảng; `admin_price_list_*` vẫn chỉ dành cho admin. Máy chủ kiểm tra lại độ dài như form (hãng 60, model 120, mã hàng 60, tên 300, ĐVT 30, nhãn giá 60, ghi chú 500 ký tự), giá không âm và số lượng sỉ > 0 (lỗi `22023`).
+- Test: `npm run test:price-list` (`tests/priceListUserCreateDatabase.test.mjs`, PGlite) và `npm run test:price-suggestions`.
+
+**Thứ tự triển khai:** chạy migration `20261219033524_price_list_user_create.sql` (sau 3 migration ở trên). Nếu web mới lên trước migration, nút thêm vẫn hiện nhưng lưu sẽ báo "Chức năng thêm nhanh vào bảng giá chưa được cài trên máy chủ (thiếu migration price_list_user_create)".

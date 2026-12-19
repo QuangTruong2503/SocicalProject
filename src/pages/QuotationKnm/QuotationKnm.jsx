@@ -17,11 +17,15 @@ import TermsEditor from '../../components/quotationKnm/TermsEditor.jsx';
 import QuotePreview from './QuotePreview.jsx';
 import QuotePreviewModal from './QuotePreviewModal.jsx';
 import QuoteLivePreview from './QuoteLivePreview.jsx';
+import PriceItemDialog from '../PriceList/PriceItemDialog.jsx';
 import { useAuth } from '../../hooks/useAuth.js';
 import {
   calculateKnmTotals, copyKnmQuotationForNew, createDraftKnmQuotation, KNM_DEFAULT_COMPANY, knmEditableSnapshot,
-  knmPdfTitle, normalizeKnmQuotation, validateKnmQuotation,
+  knmGrossUnitPrice, knmPdfTitle, normalizeKnmQuotation, resolveKnmUnit, validateKnmQuotation,
 } from '../../utils/knmQuotation.js';
+import { createUserPriceItem, getPriceBrands } from '../../services/priceListService.js';
+import { applyPriceItemToKnmRow, buildQuickAddPrefill } from '../../utils/priceListSuggestions.js';
+import { formatCurrency } from '../../utils/numberFormat.js';
 import { clearLocalKnmAsset, loadCompanyInfo, loadLocalKnmAsset, loadTerms, saveCompanyInfo, saveTerms } from '../../utils/knmStorage.js';
 import {
   clearKnmCompanyAsset, getKnmQuotation, KNM_ASSET_KINDS, loadKnmCompanyAssets, saveKnmQuotation, uploadKnmCompanyAsset,
@@ -113,6 +117,9 @@ export default function QuotationKnm() {
   const [assetsToken, setAssetsToken] = useState(0);
   const [localAssets, setLocalAssets] = useState(NO_ASSETS);
   const [assetBusy, setAssetBusy] = useState('');
+  // "+ Thêm … vào bảng giá" from a product row: { itemId, prefill } while the dialog is open.
+  // The row is found again by its stable id, never by index.
+  const [quickAdd, setQuickAdd] = useState(null);
   const defaultsTouched = useRef(false);
   const userIdRef = useRef(userId);
 
@@ -272,6 +279,42 @@ export default function QuotationKnm() {
   };
 
   const patchQuotation = (patch) => setQuotation((current) => ({ ...current, ...patch }));
+
+  // The price list stores VAT-inclusive prices: prefill with the row's gross price.
+  const openQuickAdd = (itemId, query) => {
+    const row = quotation.items.find((item) => item.id === itemId);
+    if (!row) return;
+    const grossPrice = knmGrossUnitPrice(row, quotation);
+    setQuickAdd({
+      itemId,
+      prefill: buildQuickAddPrefill({
+        query: query || String(row.description ?? '').split('\n')[0],
+        brand: row.brand,
+        unit: resolveKnmUnit(row),
+        grossPrice: grossPrice > 0 ? grossPrice : null,
+      }),
+    });
+  };
+
+  const handleQuickAddSaved = (created) => {
+    const request = quickAdd;
+    setQuickAdd(null);
+    const row = request && quotation.items.find((item) => item.id === request.itemId);
+    if (!row) return;
+    // Replaces line 1 of the description only; lines 2+ (details) are kept.
+    const { item: nextItem, meta: fillMeta } = applyPriceItemToKnmRow(row, created, { quotation, priceTier: 'retail' });
+    setQuotation((current) => ({
+      ...current,
+      items: current.items.map((item) => (item.id === nextItem.id ? nextItem : item)),
+    }));
+    if (fillMeta.isContactPrice) {
+      toast.info('Mã vừa thêm chưa có giá (Liên hệ) — vui lòng tự nhập đơn giá.');
+    } else if (fillMeta.vatSplitApplied) {
+      toast.info(
+        `Đã tự tách VAT ${fillMeta.vatSplitApplied.rate}% (${formatCurrency(fillMeta.vatSplitApplied.rawPrice)} → ${formatCurrency(fillMeta.vatSplitApplied.netPrice)} ₫ chưa VAT).`,
+      );
+    }
+  };
 
   const focusFirstError = () => {
     window.setTimeout(() => {
@@ -630,6 +673,7 @@ export default function QuotationKnm() {
                     ...imported,
                   ],
                 }))}
+                onRequestAddNew={readOnly ? undefined : openQuickAdd}
                 styles={styles}
               />
               <TermsEditor
@@ -708,6 +752,18 @@ export default function QuotationKnm() {
             setSaveBeforePrint(false);
           }}
           onCancel={() => setSaveBeforePrint(false)}
+        />
+      )}
+
+      {quickAdd && (
+        <PriceItemDialog
+          itemId={null}
+          prefill={quickAdd.prefill}
+          loadBrands={getPriceBrands}
+          saveItem={(_itemId, _token, item) => createUserPriceItem(item)}
+          submitLabel="Thêm vào bảng giá"
+          onClose={() => setQuickAdd(null)}
+          onSaved={handleQuickAddSaved}
         />
       )}
     </>

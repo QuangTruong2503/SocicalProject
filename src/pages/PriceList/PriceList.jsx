@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link } from 'react-router-dom';
 import { toast } from 'react-toastify';
-import { FaMagnifyingGlass, FaXmark, FaRotateRight, FaChevronLeft, FaChevronRight, FaPen, FaGear } from 'react-icons/fa6';
+import { FaMagnifyingGlass, FaXmark, FaRotateRight, FaChevronLeft, FaChevronRight, FaPen, FaGear, FaPlus } from 'react-icons/fa6';
 import { useAuth } from '../../hooks/useAuth.js';
-import { getLastSync, getPriceBrands, searchPriceList, PRICE_LIST_PAGE_SIZE } from '../../services/priceListService.js';
+import {
+  createUserPriceItem, getLastSync, getPriceBrands, searchPriceList, PRICE_LIST_PAGE_SIZE,
+} from '../../services/priceListService.js';
+import { buildQuickAddPrefill } from '../../utils/priceListSuggestions.js';
 import { formatDateTime, formatNumber } from '../../utils/formatters.js';
 import { formatPrice, loadPriceVatRate, PRICE_VAT_RATES, retailText, savePriceVatRate, writeClipboard } from '../../utils/priceListCopy.js';
 import { splitBrands } from '../../utils/priceListBrands.js';
@@ -32,8 +35,16 @@ export default function PriceList() {
   const [vatRate, setVatRate] = useState(loadPriceVatRate);
   const [openMenuId, setOpenMenuId] = useState(null);
   const [editingId, setEditingId] = useState(null);
+  // Quick add: the dialog's prefill while it is open (null when closed).
+  const [adding, setAdding] = useState(null);
   const { profile } = useAuth();
   const isAdmin = profile?.role === 'admin' && profile?.status !== 'suspended';
+  // Any active account may add a NEW code (price_list_user_create); editing stays admin-only.
+  const canAdd = Boolean(profile) && profile.status !== 'suspended';
+  const openAdd = () => {
+    setOpenMenuId(null);
+    setAdding(buildQuickAddPrefill({ query: search, brand }));
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -107,10 +118,19 @@ export default function PriceList() {
             {totalAll > 0 && <> · {formatNumber(totalAll)} mã · {brands.length} hãng</>}
           </p>
         </div>
-        {isAdmin && (
-          <Link to="/admin/bang-gia" className={styles.button}>
-            <FaGear aria-hidden="true" /> Quản trị bảng giá
-          </Link>
+        {(canAdd || isAdmin) && (
+          <div className={styles.heroActions}>
+            {canAdd && (
+              <button type="button" className={`${styles.button} ${styles.primaryButton}`} onClick={openAdd}>
+                <FaPlus aria-hidden="true" /> Thêm mã
+              </button>
+            )}
+            {isAdmin && (
+              <Link to="/admin/bang-gia" className={styles.button}>
+                <FaGear aria-hidden="true" /> Quản trị bảng giá
+              </Link>
+            )}
+          </div>
         )}
       </header>
 
@@ -182,6 +202,11 @@ export default function PriceList() {
       ) : !loading && result.items.length === 0 ? (
         <div className={styles.state}>
           <p>{search || brand ? 'Không tìm thấy sản phẩm phù hợp.' : 'Bảng giá chưa có dữ liệu.'}</p>
+          {canAdd && (search || brand) && (
+            <button type="button" className={`${styles.button} ${styles.primaryButton} ${styles.addMissing}`} onClick={openAdd}>
+              <FaPlus aria-hidden="true" /> {search ? `Thêm "${search}" vào bảng giá` : 'Thêm mã mới vào bảng giá'}
+            </button>
+          )}
         </div>
       ) : (
         <div className={styles.tableWrap} aria-busy={loading}>
@@ -268,6 +293,18 @@ export default function PriceList() {
           itemId={editingId}
           onClose={() => setEditingId(null)}
           onSaved={() => { setEditingId(null); setReloadToken((token) => token + 1); }}
+        />
+      )}
+
+      {adding && (
+        <PriceItemDialog
+          itemId={null}
+          prefill={adding}
+          loadBrands={getPriceBrands}
+          saveItem={(_id, _token, item) => createUserPriceItem(item)}
+          submitLabel="Thêm vào bảng giá"
+          onClose={() => setAdding(null)}
+          onSaved={() => { setAdding(null); setReloadToken((token) => token + 1); }}
         />
       )}
     </div>

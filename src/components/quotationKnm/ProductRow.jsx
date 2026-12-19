@@ -61,7 +61,7 @@ function PriceInput({ item, quotation, autoSplit, onChange, index, styles }) {
 
 export default function ProductRow({
   item, index, quotation, autoSplit, error, readOnly, canDelete, canMoveUp, canMoveDown, perItemVat, onChange, onDuplicate,
-  onDelete, onMoveUp, onMoveDown, onDragStart, onDragEnd, onDragOver, onDrop, isDragging, isDragOver, styles,
+  onDelete, onMoveUp, onMoveDown, onDragStart, onDragEnd, onDragOver, onDrop, isDragging, isDragOver, onRequestAddNew, styles,
 }) {
   const [justFilled, setJustFilled] = useState(false);
   const filledTimerRef = useRef(0);
@@ -131,6 +131,7 @@ export default function ProductRow({
           ariaLabel={`Tên và mô tả sản phẩm ${number}`}
           onChange={(value) => patch('description', value)}
           onSelect={handleSelectPriceItem}
+          onRequestAddNew={readOnly ? undefined : onRequestAddNew}
         />
         {error && <span className={styles.rowErrorText}>{error}</span>}
       </td>

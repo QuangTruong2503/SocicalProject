@@ -2,7 +2,7 @@ import { forwardRef, useRef } from 'react';
 import dayjs from 'dayjs';
 import { FaEnvelope, FaGlobe, FaLocationDot, FaPhone } from 'react-icons/fa6';
 import { formatCurrency } from '../../utils/numberFormat.js';
-import { itemVatRate, TERM_LABELS } from '../../utils/quotation.js';
+import { buildSummaryRows, itemVatRate, TERM_LABELS } from '../../utils/quotation.js';
 import styles from '../../pages/Quotation/Quotation.module.css';
 import { quotationCompany } from '../../data/quotationCompany.js';
 import productStyles from '../../pages/Quotation/QuotationProduct.module.css';
@@ -12,12 +12,16 @@ function setRef(ref, value) {
   else if (ref && typeof ref === 'object') ref.current = value;
 }
 
+const DRAFT_NUMBER_LABEL = 'BẢN NHÁP (chưa cấp số)';
+
 function computeValidUntil(quotation) {
   const match = String(quotation.terms?.validity || '').match(/(\d+)\s*ngày/i);
-  if (!match) return null;
+  if (!match || !dayjs(quotation.quotation_date).isValid()) return null;
   const days = Number(match[1]);
   return { date: dayjs(quotation.quotation_date).add(days, 'day').format('DD/MM/YYYY'), days };
 }
+
+const formatSignedCurrency = (value) => (value < 0 ? `-${formatCurrency(Math.abs(value))}` : formatCurrency(value));
 
 const PrintInvoice = forwardRef(function PrintInvoice({
   quotation, summary, preview = false,
@@ -50,9 +54,13 @@ const PrintInvoice = forwardRef(function PrintInvoice({
   };
 
   const validUntil = computeValidUntil(quotation);
-  const quotationDateText = dayjs(quotation.quotation_date).format('DD/MM/YYYY');
+  const quotationDate = dayjs(quotation.quotation_date);
+  const quotationDateText = quotationDate.isValid() ? quotationDate.format('DD/MM/YYYY') : '—';
+  const quotationNumber = quotation.quotation_no || DRAFT_NUMBER_LABEL;
   const perItemVat = summary.vatMode === 'per_item';
   const labelSpan = perItemVat ? 7 : 6;
+  // Same rows as the PDF and Excel exports; quotation.note is internal and never printed.
+  const summaryRows = buildSummaryRows(quotation, summary);
 
   return <div
     ref={(node) => { containerRef.current = node; setRef(ref, node); }}
@@ -82,7 +90,7 @@ const PrintInvoice = forwardRef(function PrintInvoice({
         </p>
       </div>
       <div className={styles.invoiceMetaPanel}>
-        <div className={styles.invoiceMetaRow}><span>Số báo giá</span><b>{quotation.quotation_no}</b></div>
+        <div className={styles.invoiceMetaRow}><span>Số báo giá</span><b>{quotationNumber}</b></div>
         <div className={styles.invoiceMetaRow}><span>Ngày báo giá</span><b>{quotationDateText}</b></div>
         <div className={styles.invoiceMetaRow}>
           <span>Hiệu lực đến</span>
@@ -108,8 +116,9 @@ const PrintInvoice = forwardRef(function PrintInvoice({
         <div className={styles.infoCardBody}>
           <div className={styles.infoRow}><span>Người lập</span><b>{quotation.prepared_by_name || '—'}</b></div>
           <div className={styles.infoRow}><span>Điện thoại</span><b>{quotation.prepared_by_phone || '—'}</b></div>
+          {quotation.prepared_by_email && <div className={styles.infoRow}><span>Email</span><b>{quotation.prepared_by_email}</b></div>}
           <div className={styles.infoRow}><span>Ngày báo giá</span><b>{quotationDateText}</b></div>
-          <div className={styles.infoRow}><span>Số báo giá</span><b>{quotation.quotation_no}</b></div>
+          <div className={styles.infoRow}><span>Số báo giá</span><b>{quotationNumber}</b></div>
         </div>
       </div>
     </div>
@@ -138,19 +147,16 @@ const PrintInvoice = forwardRef(function PrintInvoice({
           </tr>)}
         </tbody>
         <tfoot>
-          {summary.vatExcluded && <>
-            <tr>
-              <td colSpan={labelSpan} className={styles.invoiceSubtotalLabel}>TỔNG TIỀN</td>
-              <td className={styles.invoiceSubtotalValue}>{formatCurrency(summary.preVat)}</td>
-            </tr>
-            {summary.vatLines.map((line) => <tr key={line.rate}>
-              <td colSpan={labelSpan} className={styles.invoiceSubtotalLabel}>VAT {line.rate}%</td>
-              <td className={styles.invoiceSubtotalValue}>{formatCurrency(line.amount)}</td>
-            </tr>)}
-          </>}
+          {summaryRows.preTotalRows.map((row) => <tr key={row.key} data-summary-row={row.key}>
+            <td colSpan={labelSpan} className={styles.invoiceSubtotalLabel}>{row.label}</td>
+            <td className={styles.invoiceSubtotalValue}>{formatSignedCurrency(row.value)}</td>
+          </tr>)}
           <tr>
-            <td colSpan={labelSpan} className={styles.invoiceTotalLabel}>{summary.vatExcluded ? 'TỔNG TIỀN ĐÃ GỒM VAT' : 'TỔNG CỘNG ĐÃ GỒM VAT'}</td>
-            <td className={styles.invoiceTotalValue}>{formatCurrency(summary.total)}</td>
+            <td colSpan={labelSpan} className={styles.invoiceTotalLabel}>{summaryRows.totalRow.label}</td>
+            <td className={styles.invoiceTotalValue}>{formatCurrency(summaryRows.totalRow.value)}</td>
+          </tr>
+          <tr className={styles.invoiceWordsRow}>
+            <td colSpan={labelSpan + 1}>{summaryRows.wordsText}</td>
           </tr>
         </tfoot>
       </table>

@@ -3,23 +3,28 @@ import { Helmet } from 'react-helmet-async';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useReactToPrint } from 'react-to-print';
 import {
-  FaBan, FaChevronDown, FaClockRotateLeft, FaCopy, FaEye, FaFileArrowDown, FaFileArrowUp, FaFileExcel, FaFilePdf,
-  FaFloppyDisk, FaGripVertical, FaLock, FaMagnifyingGlass, FaPlus, FaPrint, FaRotateLeft, FaTrash, FaXmark,
+  FaBan, FaCalculator, FaChevronDown, FaClockRotateLeft, FaClone, FaCommentDots, FaCopy, FaEye, FaFileArrowDown,
+  FaFileArrowUp, FaFileExcel, FaFilePdf, FaFloppyDisk, FaGripVertical, FaLock, FaMagnifyingGlass, FaPaste, FaPlus,
+  FaPrint, FaRotateLeft, FaTrash, FaXmark,
 } from 'react-icons/fa6';
 import { toast } from 'react-toastify';
 import Dialog from '../../components/dialog/Dialog.jsx';
 import ConfirmDialog from '../../components/dialog/ConfirmDialog.jsx';
 import CustomerCombobox from '../../components/quotation/CustomerCombobox.jsx';
 import MoneyInput from '../../components/quotation/MoneyInput.jsx';
+import PasteProductsDialog from '../../components/quotation/PasteProductsDialog.jsx';
 import PrintInvoice from '../../components/quotation/PrintInvoice.jsx';
 import ProductPriceCombobox from '../../components/quotation/ProductPriceCombobox.jsx';
-import { applyPriceItemToMinhTrietRow } from '../../utils/priceListSuggestions.js';
+import PriceItemDialog from '../PriceList/PriceItemDialog.jsx';
+import { createUserPriceItem, getPriceBrands } from '../../services/priceListService.js';
+import { applyPriceItemToMinhTrietRow, buildQuickAddPrefill } from '../../utils/priceListSuggestions.js';
 import { useAuth } from '../../hooks/useAuth.js';
 import {
-  calculateQuotation, copyQuotationForNew, DEFAULT_ITEM_VAT_RATE, editableSnapshot, emptyQuotation, fileSlug, itemVatRate,
-  newItem, QUOTATION_STATUSES, quotationPayload, TERM_LABELS, UNITS, validateQuotation, VAT_EXCLUDED_NOTE,
-  VAT_INCLUDED_NOTE, VAT_MODES, VAT_RATES, vatModeKind,
+  calculateQuotation, convertItemsForVatMode, copyQuotationForNew, DEFAULT_ITEM_VAT_RATE, duplicateItem, editableSnapshot,
+  emptyQuotation, fileSlug, formatQuotationZaloText, itemVatRate, newItem, quotationListReturnPath, QUOTATION_STATUSES, quotationPayload,
+  TERM_LABELS, UNITS, validateQuotation, VAT_EXCLUDED_NOTE, VAT_INCLUDED_NOTE, VAT_MODES, VAT_RATES, vatModeKind,
 } from '../../utils/quotation.js';
+import { copyQuotationText } from '../../utils/quotationClipboard.js';
 import { exportQuotationToExcel } from '../../utils/quotationExcel.js';
 import { exportQuotationToPdf } from '../../utils/quotationPdf.js';
 import {
@@ -51,6 +56,32 @@ const HISTORY_FIELDS = {
 };
 
 const EXPORT_PARAMS = ['pdf', 'excel', 'print'];
+
+const hasItemText = (item) => Boolean(item?.product_name?.trim() || item?.description?.trim());
+
+// Pasted text that holds a table (several cells or lines) rather than one value.
+// Excel adds a line break after a single copied cell, so trailing line breaks do not count.
+function isTabularPaste(text) {
+  const trimmed = String(text || '').replace(/[\r\n]+$/, '');
+  return trimmed.includes('\t') || /[\r\n]/.test(trimmed);
+}
+
+/** Close a dropdown on a click outside `ref` or on Escape. */
+function useMenuDismiss(open, ref, close) {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointerDown = (event) => {
+      if (ref.current && !ref.current.contains(event.target)) close();
+    };
+    const onKeyDown = (event) => { if (event.key === 'Escape') close(); };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, ref, close]);
+}
 
 function readBackup(key) {
   try {
@@ -85,13 +116,18 @@ export default function Quotation() {
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
-  const listPath = adminQuotationReturnPath(location.state?.adminReturnTo, '/bao-gia-minh-triet');
+  // Back to where the user came from: the admin list, or the Minh Triết list with its filters.
+  const listPath = adminQuotationReturnPath(location.state?.adminReturnTo, quotationListReturnPath(location.state?.listReturnTo));
+  const returnState = { adminReturnTo: listPath, listReturnTo: listPath };
   const navigate = useNavigate();
   const { user, profile } = useAuth();
   const isAdmin = profile?.role === 'admin';
   const printRef = useRef(null);
   const previewRef = useRef(null);
   const exportMenuRef = useRef(null);
+  const excelMenuRef = useRef(null);
+  const importInputRef = useRef(null);
+  const saveShortcutRef = useRef(null);
   const identityRef = useRef({ user, profile });
   const backupKey = `quotation:backup:${user?.id || 'anonymous'}:${id || 'new'}`;
 
@@ -118,6 +154,11 @@ export default function Quotation() {
   const [stampPosition, setStampPositionState] = useState(DEFAULT_STAMP_POSITION);
   const stampPositionRef = useRef(DEFAULT_STAMP_POSITION);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [excelMenuOpen, setExcelMenuOpen] = useState(false);
+  // { text, index } while "Dán từ bảng tính" is open; index = row the user pasted into (null = button).
+  const [pasteDialog, setPasteDialog] = useState(null);
+  // { fromMode, toMode, affectedCount } after a VAT-mode change that could re-price existing rows.
+  const [vatPrompt, setVatPrompt] = useState(null);
   const [dragIndex, setDragIndex] = useState(null);
   const [stampOpen, setStampOpen] = useState(false);
   const [termsOpen, setTermsOpen] = useState(false);
@@ -126,6 +167,8 @@ export default function Quotation() {
   const [deleteItemIndex, setDeleteItemIndex] = useState(null);
   const [confirmClearItems, setConfirmClearItems] = useState(false);
   const [filledRowKey, setFilledRowKey] = useState('');
+  // "+ Thêm … vào bảng giá" from a product row: { index, rowKey, prefill } while the dialog is open.
+  const [quickAdd, setQuickAdd] = useState(null);
   const filledTimerRef = useRef(0);
 
   const ready = savedSnapshot !== null;
@@ -135,13 +178,20 @@ export default function Quotation() {
   const readOnly = !canEdit || isCancelled;
   const dirty = ready && !readOnly && editableSnapshot(data) !== savedSnapshot;
   const summary = useMemo(() => calculateQuotation(data), [data]);
-  const hasItemContent = data.items.length > 1 || data.items.some((item) => item.product_name?.trim() || item.description?.trim());
+  const hasItemContent = data.items.length > 1 || data.items.some(hasItemText);
 
   const print = useReactToPrint({ contentRef: printRef, documentTitle: `Bao-gia-${data.quotation_no || 'moi'}` });
   const patch = (name, value) => setData((current) => ({ ...current, [name]: value }));
   const patchItem = (index, name, value) => setData((current) => ({
     ...current, items: current.items.map((item, itemIndex) => (itemIndex === index ? { ...item, [name]: value } : item)),
   }));
+  // A price typed by hand replaces the price-list price that a VAT conversion would start from.
+  const setItemPrice = (index, value) => setData((current) => ({
+    ...current,
+    items: current.items.map((item, itemIndex) => (itemIndex === index ? { ...item, unit_price: value, source_gross_price: null } : item)),
+  }));
+  const closeExportMenu = useCallback(() => setExportMenuOpen(false), []);
+  const closeExcelMenu = useCallback(() => setExcelMenuOpen(false), []);
   const setStampPosition = (position) => { stampPositionRef.current = position; setStampPositionState(position); };
 
   useEffect(() => { identityRef.current = { user, profile }; }, [user, profile]);
@@ -156,6 +206,7 @@ export default function Quotation() {
       setLoadError('');
       setSavedSnapshot(null);
       setRestoreOffer(null);
+      setVatPrompt(null);
 
       try {
         if (copySource) {
@@ -227,19 +278,19 @@ export default function Quotation() {
     loadStampPosition().then((position) => { if (position) setStampPosition(position); });
   }, []);
 
+  useMenuDismiss(exportMenuOpen, exportMenuRef, closeExportMenu);
+  useMenuDismiss(excelMenuOpen, excelMenuRef, closeExcelMenu);
+
+  // Ctrl+S / Cmd+S saves (the latest handler is read from a ref, so the listener is added once).
   useEffect(() => {
-    if (!exportMenuOpen) return undefined;
-    const closeMenu = (event) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target)) setExportMenuOpen(false);
+    const onKeyDown = (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
+      event.preventDefault();
+      saveShortcutRef.current?.();
     };
-    const closeOnEscape = (event) => { if (event.key === 'Escape') setExportMenuOpen(false); };
-    document.addEventListener('pointerdown', closeMenu);
-    document.addEventListener('keydown', closeOnEscape);
-    return () => {
-      document.removeEventListener('pointerdown', closeMenu);
-      document.removeEventListener('keydown', closeOnEscape);
-    };
-  }, [exportMenuOpen]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const loadHistory = useCallback(async (quotationId) => {
     setHistory((current) => ({ ...current, loading: true, error: '' }));
@@ -279,7 +330,7 @@ export default function Quotation() {
 
       if (!id) {
         toast.success(`Đã lưu và cấp số ${result.quotation_no}.`);
-        navigate(`/bao-gia-minh-triet/${result.id}/chinh-sua${afterSave ? `?${afterSave}=1` : ''}`, { replace: true, state: { adminReturnTo: listPath } });
+        navigate(`/bao-gia-minh-triet/${result.id}/chinh-sua${afterSave ? `?${afterSave}=1` : ''}`, { replace: true, state: returnState });
         return saved;
       }
 
@@ -341,6 +392,19 @@ export default function Quotation() {
     }
   }, [data, print, stamp]);
 
+  useEffect(() => {
+    saveShortcutRef.current = () => {
+      if (ready && !readOnly && !busy && (isNew || dirty)) handleSave();
+    };
+  });
+
+  const handleCopyZaloText = async () => {
+    setExportMenuOpen(false);
+    const ok = await copyQuotationText(formatQuotationZaloText(data, summary));
+    if (ok) toast.success('Đã chép tóm tắt báo giá — dán vào Zalo để gửi khách.');
+    else toast.error('Không thể sao chép. Hãy thử lại hoặc dùng trình duyệt khác.');
+  };
+
   const requestExport = (kind) => {
     setExportMenuOpen(false);
     if (!data.quotation_no) {
@@ -361,7 +425,7 @@ export default function Quotation() {
   }, [autoExport, data.quotation_no, ready, runExport, setSearchParams]);
 
   const handleDuplicate = () => {
-    navigate('/bao-gia-minh-triet/tao-moi', { state: { copyOf: data, adminReturnTo: listPath } });
+    navigate('/bao-gia-minh-triet/tao-moi', { state: { copyOf: data, ...returnState } });
     toast.info('Đã tạo bản sao chưa lưu. Số báo giá sẽ được cấp khi lưu.');
   };
 
@@ -396,16 +460,91 @@ export default function Quotation() {
     }
   };
 
-  const setVatMode = (kind) => setData((current) => {
-    const excluded = kind !== 'included';
-    const note = current.terms?.note;
-    let nextNote = note;
-    if (excluded && (!note || note === VAT_INCLUDED_NOTE)) nextNote = VAT_EXCLUDED_NOTE;
-    if (!excluded && (!note || note === VAT_EXCLUDED_NOTE)) nextNote = VAT_INCLUDED_NOTE;
+  // Changing the VAT mode never re-prices rows by itself: it offers a one-click conversion.
+  // While an offer is open, further changes are measured from the mode before the first change.
+  const applyVatMode = (vatMode) => {
+    const fromMode = vatPrompt?.fromMode ?? data.vat_mode;
+    const { changedCount } = convertItemsForVatMode(data.items, fromMode, vatMode);
+    setVatPrompt(changedCount > 0 ? { fromMode, toMode: vatMode, affectedCount: changedCount } : null);
+    setData((current) => {
+      const excluded = vatModeKind({ vat_mode: vatMode }) !== 'included';
+      const note = current.terms?.note;
+      let nextNote = note;
+      if (excluded && (!note || note === VAT_INCLUDED_NOTE)) nextNote = VAT_EXCLUDED_NOTE;
+      if (!excluded && (!note || note === VAT_EXCLUDED_NOTE)) nextNote = VAT_INCLUDED_NOTE;
+      return { ...current, vat_mode: vatMode, terms: { ...current.terms, note: nextNote } };
+    });
+  };
+
+  const setVatMode = (kind) => {
     let vatMode = kind;
-    if (kind === 'common') vatMode = vatModeKind(current) === 'common' ? current.vat_mode : String(DEFAULT_ITEM_VAT_RATE);
-    return { ...current, vat_mode: vatMode, terms: { ...current.terms, note: nextNote } };
-  });
+    if (kind === 'common') vatMode = vatModeKind(data) === 'common' ? data.vat_mode : String(DEFAULT_ITEM_VAT_RATE);
+    applyVatMode(vatMode);
+  };
+
+  const convertVatPrices = () => {
+    if (!vatPrompt) return;
+    const { fromMode, toMode } = vatPrompt;
+    const { changedCount } = convertItemsForVatMode(data.items, fromMode, toMode);
+    setData((current) => ({ ...current, items: convertItemsForVatMode(current.items, fromMode, toMode).items }));
+    setVatPrompt(null);
+    toast.success(`Đã quy đổi đơn giá ${changedCount} sản phẩm sang ${formatHistoryValue('vat_mode', toMode)}.`);
+  };
+
+  const focusItemName = (index) => {
+    window.requestAnimationFrame(() => {
+      document.querySelector(`[data-item-name-index="${index}"] input`)?.focus();
+    });
+  };
+
+  const addItem = () => {
+    patch('items', [...data.items, newItem()]);
+    focusItemName(data.items.length);
+  };
+
+  const duplicateRow = (index) => {
+    const source = data.items[index];
+    if (!source) return;
+    setData((current) => {
+      const items = [...current.items];
+      items.splice(index + 1, 0, duplicateItem(source));
+      return { ...current, items };
+    });
+    toast.info(`Đã nhân bản dòng ${index + 1}.`);
+  };
+
+  // Enter in "Đơn giá": next row's product name; on the last row a new row is added first.
+  const handlePriceKeyDown = (event, index) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || readOnly) return;
+    event.preventDefault();
+    if (index === data.items.length - 1) addItem();
+    else focusItemName(index + 1);
+  };
+
+  // Rows from a paste (dialog or a product cell). Pasting into an empty row replaces it; pasting
+  // into a filled row inserts after it; the toolbar button appends and drops blank rows.
+  const insertPastedItems = (pasted) => {
+    const targetIndex = pasteDialog?.index ?? null;
+    const fresh = pasted.map((item) => ({ ...newItem(), ...item }));
+    setData((current) => {
+      const target = targetIndex === null ? null : current.items[targetIndex];
+      if (!target) return { ...current, items: [...current.items.filter(hasItemText), ...fresh] };
+      const items = [...current.items];
+      const replace = !hasItemText(target) && !(Number(target.unit_price) > 0);
+      items.splice(replace ? targetIndex : targetIndex + 1, replace ? 1 : 0, ...fresh);
+      return { ...current, items };
+    });
+    setPasteDialog(null);
+    toast.success(`Đã thêm ${fresh.length} sản phẩm từ bảng tính.`);
+  };
+
+  const handleItemPaste = (event, index) => {
+    if (readOnly || event.target?.getAttribute?.('role') !== 'combobox') return;
+    const text = event.clipboardData?.getData('text/plain') || '';
+    if (!isTabularPaste(text)) return;
+    event.preventDefault();
+    setPasteDialog({ text, index });
+  };
 
   const dropItem = (index) => {
     setData((current) => {
@@ -454,6 +593,34 @@ export default function Quotation() {
     }
   };
 
+  // The price list stores VAT-inclusive prices, so the row's price is grossed up before prefilling.
+  const openQuickAdd = (index, query) => {
+    const row = data.items[index];
+    if (!row) return;
+    const unitPrice = Number(row.unit_price) || 0;
+    const kind = vatModeKind(data);
+    const grossPrice = kind === 'common'
+      ? Math.round(unitPrice * (1 + (Number(data.vat_mode) || 0) / 100))
+      : kind === 'per_item'
+        ? Math.round(unitPrice * (1 + itemVatRate(row) / 100))
+        : unitPrice;
+    setQuickAdd({
+      index,
+      rowKey: row.key || row.id || '',
+      prefill: buildQuickAddPrefill({ query: query || row.product_name, brand: row.brand, unit: row.unit, grossPrice }),
+    });
+  };
+
+  const handleQuickAddSaved = (created) => {
+    const request = quickAdd;
+    setQuickAdd(null);
+    if (!request) return;
+    const index = request.rowKey
+      ? data.items.findIndex((row) => (row.key || row.id) === request.rowKey)
+      : request.index;
+    if (index >= 0) handleSelectPriceItem(index, created, 'retail');
+  };
+
   const handleStampUpload = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -488,7 +655,7 @@ export default function Quotation() {
       setData((current) => ({
         ...current,
         items: [
-          ...current.items.filter((item) => item.product_name?.trim() || item.description?.trim()),
+          ...current.items.filter(hasItemText),
           ...imported.map((item) => ({ ...newItem(), ...item })),
         ],
       }));
@@ -499,6 +666,7 @@ export default function Quotation() {
   };
 
   const handleExportProducts = () => {
+    setExcelMenuOpen(false);
     try {
       const count = exportProductsToExcel(data.items, `San-pham-${fileSlug(data.quotation_no) || 'bao-gia'}.xlsx`);
       toast.success(`Đã xuất ${count} sản phẩm ra file Excel.`);
@@ -572,7 +740,7 @@ export default function Quotation() {
               <b>{data.quotation_no || 'Chưa có số · cấp khi lưu'}</b>
               <span aria-hidden="true">·</span>
               <span className={styles.metaTotal}>{formatCurrency(summary.total)} đ</span>
-              <span aria-hidden="true">·</span>
+              {(dirty || (!isNew && data.updated_at)) && <span aria-hidden="true">·</span>}
               {dirty
                 ? <span className={styles.unsaved} role="status">● Chưa lưu</span>
                 : !isNew && data.updated_at && <span title={formatDateTime(data.updated_at)}>Đã lưu {formatRelative(data.updated_at)}</span>}
@@ -586,21 +754,22 @@ export default function Quotation() {
             <div className={styles.exportMenu} ref={exportMenuRef}>
               <button
                 type="button" className={styles.outlineAction} onClick={() => setExportMenuOpen((open) => !open)}
-                disabled={!ready || !!busy} aria-expanded={exportMenuOpen} aria-controls="quotation-export-menu"
+                disabled={!ready || !!busy} aria-haspopup="menu" aria-expanded={exportMenuOpen} aria-controls="quotation-export-menu"
               >
                 <FaFileArrowDown/> Xuất <FaChevronDown className={exportMenuOpen ? styles.chevronOpen : undefined}/>
               </button>
               {exportMenuOpen && (
-                <div className={styles.exportMenuList} id="quotation-export-menu">
-                  <button type="button" onClick={() => requestExport('pdf')}><FaFilePdf/> {busy === 'pdf' ? 'Đang tạo PDF…' : 'Xuất PDF'}</button>
-                  <button type="button" onClick={() => requestExport('excel')}><FaFileExcel/> {busy === 'excel' ? 'Đang xuất…' : 'Xuất Excel'}</button>
-                  <button type="button" onClick={() => requestExport('print')}><FaPrint/> In</button>
+                <div className={styles.exportMenuList} id="quotation-export-menu" role="menu">
+                  <button type="button" role="menuitem" onClick={() => requestExport('pdf')}><FaFilePdf/> {busy === 'pdf' ? 'Đang tạo PDF…' : 'Xuất PDF'}</button>
+                  <button type="button" role="menuitem" onClick={() => requestExport('excel')}><FaFileExcel/> {busy === 'excel' ? 'Đang xuất…' : 'Xuất Excel'}</button>
+                  <button type="button" role="menuitem" onClick={() => requestExport('print')}><FaPrint/> In</button>
+                  <button type="button" role="menuitem" onClick={handleCopyZaloText}><FaCommentDots/> Chép tóm tắt Zalo</button>
                 </div>
               )}
             </div>
             {statusSelect}
             {!readOnly && (
-              <button type="button" className={styles.primary} onClick={() => handleSave()} disabled={!ready || !!busy || (!isNew && !dirty)}>
+              <button type="button" className={styles.primary} onClick={() => handleSave()} disabled={!ready || !!busy || (!isNew && !dirty)} title="Lưu (Ctrl+S)">
                 <FaFloppyDisk/> {busy === 'save' ? 'Đang lưu…' : isNew ? 'Lưu & cấp số' : 'Lưu'}
               </button>
             )}
@@ -627,6 +796,7 @@ export default function Quotation() {
                     updated_at: current.updated_at,
                   }));
                   setRestoreOffer(null);
+                  setVatPrompt(null);
                 }}
               >
                 Khôi phục
@@ -678,49 +848,72 @@ export default function Quotation() {
                     placeholder="Gõ để tìm khách đã lưu, hoặc nhập khách mới"
                     invalid={Boolean(errors.customer_name)}
                     onChange={(value) => setData((current) => ({ ...current, customer_name: value, customer_id: '' }))}
-                    onSelect={(customer) => setData((current) => ({
-                      ...current,
-                      customer_id: customer.id,
-                      customer_name: customer.name,
-                      contact_name: customer.contact_name || current.contact_name,
-                      phone: customer.phone || current.phone,
-                      email: customer.email || current.email,
-                      address: customer.address || current.address,
-                      tax_code: customer.tax_code || current.tax_code,
-                    }))}
+                    onSelect={(customer) => {
+                      // Every customer field comes from the picked customer: nothing is kept from the previous one.
+                      setData((current) => ({
+                        ...current,
+                        customer_id: customer.id,
+                        customer_name: customer.name,
+                        contact_name: customer.contact_name || '',
+                        phone: customer.phone || '',
+                        email: customer.email || '',
+                        address: customer.address || '',
+                        tax_code: customer.tax_code || '',
+                      }));
+                      setTaxLookupState('idle');
+                    }}
                     disabled={readOnly || !ready}
                   />
                   {errors.customer_name && <small>{errors.customer_name}</small>}
                 </label>
                 <label>Người liên hệ<input placeholder="Họ tên người nhận báo giá" value={data.contact_name || ''} onChange={(event) => patch('contact_name', event.target.value)}/></label>
-                <label>Số điện thoại<input inputMode="tel" placeholder="Ví dụ: 0901 234 567" value={data.phone || ''} onChange={(event) => patch('phone', event.target.value)}/>{errors.phone && <small>{errors.phone}</small>}</label>
-                <label>Email<input type="email" placeholder="email@congty.vn" value={data.email || ''} onChange={(event) => patch('email', event.target.value)}/>{errors.email && <small>{errors.email}</small>}</label>
+                <div className={styles.pairRow}>
+                  <label>Số điện thoại<input inputMode="tel" placeholder="Ví dụ: 0901 234 567" value={data.phone || ''} onChange={(event) => patch('phone', event.target.value)}/>{errors.phone && <small>{errors.phone}</small>}</label>
+                  <label>Email<input type="email" placeholder="email@congty.vn" value={data.email || ''} onChange={(event) => patch('email', event.target.value)}/>{errors.email && <small>{errors.email}</small>}</label>
+                </div>
                 <label>Địa chỉ<textarea placeholder="Số nhà, đường, phường/xã, tỉnh/thành phố" value={data.address || ''} onChange={(event) => patch('address', event.target.value)}/></label>
               </div>
               <div className={styles.formColumn}>
                 <h3 className={styles.columnTitle}>Đơn báo giá</h3>
-                <label>Ngày báo giá<input type="date" value={data.quotation_date || ''} onChange={(event) => patch('quotation_date', event.target.value)}/>{errors.quotation_date && <small>{errors.quotation_date}</small>}</label>
-                <div className={styles.readonlyField}>
-                  <span>Số báo giá</span>
-                  <b>{data.quotation_no || 'Sẽ được cấp tự động khi lưu lần đầu'}</b>
+                <div className={styles.pairRow}>
+                  <label>Ngày báo giá<input type="date" value={data.quotation_date || ''} onChange={(event) => patch('quotation_date', event.target.value)}/>{errors.quotation_date && <small>{errors.quotation_date}</small>}</label>
+                  <div className={styles.readonlyField}>
+                    <span>Số báo giá</span>
+                    <b>{data.quotation_no || 'Cấp tự động khi lưu lần đầu'}</b>
+                  </div>
                 </div>
-                <label>Ghi chú<textarea placeholder="Ghi chú riêng dành cho báo giá này" value={data.note || ''} onChange={(event) => patch('note', event.target.value)}/></label>
+                <label className={styles.noteField}>
+                  Ghi chú nội bộ
+                  <textarea placeholder="Ghi chú cho người trong công ty (khách không thấy)" value={data.note || ''} onChange={(event) => patch('note', event.target.value)}/>
+                  <span className={styles.hint}>Chỉ hiển thị trên hệ thống, không in lên báo giá gửi khách.</span>
+                </label>
               </div>
             </div>
           </section>
 
           <section className={styles.card}>
             <div className={styles.sectionTitle}>
-              <div><h2>Thông tin sản phẩm</h2><p>Nhập tên, mô tả, số lượng và đơn giá của từng sản phẩm.</p></div>
+              <div>
+                <h2>Thông tin sản phẩm</h2>
+                <p>Nhập tên, mô tả, số lượng và đơn giá. Enter ở ô Đơn giá để sang dòng kế tiếp; dán nhiều dòng từ Excel vào ô tên để thêm nhanh.</p>
+              </div>
               <div className={styles.sectionTitleActions}>
-                <button type="button" onClick={downloadProductImportTemplate}><FaFileArrowDown/> Tải file mẫu</button>
-                <label className={styles.fileButton}>
-                  <FaFileArrowUp/> Nhập từ Excel
-                  <input type="file" accept=".xlsx,.xls" onChange={handleImportProducts}/>
-                </label>
-                <button type="button" onClick={handleExportProducts}><FaFileExcel/> Xuất sản phẩm ra Excel</button>
+                <div className={styles.exportMenu} ref={excelMenuRef}>
+                  <button type="button" onClick={() => setExcelMenuOpen((open) => !open)} aria-haspopup="menu" aria-expanded={excelMenuOpen} aria-controls="quotation-excel-menu">
+                    <FaFileExcel/> Excel <FaChevronDown className={excelMenuOpen ? styles.chevronOpen : undefined}/>
+                  </button>
+                  {excelMenuOpen && (
+                    <div className={`${styles.exportMenuList} ${styles.menuAlignLeft}`} id="quotation-excel-menu" role="menu">
+                      <button type="button" role="menuitem" onClick={() => { setExcelMenuOpen(false); importInputRef.current?.click(); }}><FaFileArrowUp/> Nhập từ Excel</button>
+                      <button type="button" role="menuitem" onClick={handleExportProducts}><FaFileExcel/> Xuất sản phẩm ra Excel</button>
+                      <button type="button" role="menuitem" onClick={() => { setExcelMenuOpen(false); downloadProductImportTemplate(); }}><FaFileArrowDown/> Tải file mẫu</button>
+                    </div>
+                  )}
+                  <input ref={importInputRef} className={styles.hiddenInput} type="file" accept=".xlsx,.xls" onChange={handleImportProducts} tabIndex={-1} aria-hidden="true"/>
+                </div>
+                <button type="button" onClick={() => setPasteDialog({ text: '', index: null })}><FaPaste/> Dán từ bảng tính</button>
                 <button type="button" className={styles.danger} onClick={() => setConfirmClearItems(true)} disabled={!hasItemContent}><FaTrash/> Xóa tất cả</button>
-                <button type="button" className={styles.primary} onClick={() => patch('items', [...data.items, newItem()])}><FaPlus/> Thêm sản phẩm</button>
+                <button type="button" className={styles.primary} onClick={addItem}><FaPlus/> Thêm sản phẩm</button>
               </div>
             </div>
             <div className={styles.vatToggle}>
@@ -731,15 +924,28 @@ export default function Quotation() {
               </label>
               {summary.vatMode === 'common' && (
                 <label>VAT chung
-                  <select value={String(data.vat_mode)} onChange={(event) => patch('vat_mode', event.target.value)}>
+                  <select value={String(data.vat_mode)} onChange={(event) => applyVatMode(event.target.value)}>
                     {VAT_RATES.map((rate) => <option key={rate} value={rate}>{rate}%</option>)}
                   </select>
                 </label>
               )}
               <span>{VAT_MODE_HINTS[summary.vatMode]}</span>
             </div>
+            {vatPrompt && !readOnly && (
+              <div className={styles.vatPromptBanner} role="status">
+                <FaCalculator aria-hidden="true"/>
+                <span>
+                  Bạn vừa đổi chế độ VAT ({formatHistoryValue('vat_mode', vatPrompt.fromMode)} → {formatHistoryValue('vat_mode', vatPrompt.toMode)}).
+                  {' '}Quy đổi đơn giá của <b>{vatPrompt.affectedCount}</b> sản phẩm hiện có để giữ nguyên giá đã gồm VAT?
+                </span>
+                <div className={styles.bannerActions}>
+                  <button type="button" className={styles.primary} onClick={convertVatPrices}>Quy đổi đơn giá</button>
+                  <button type="button" onClick={() => setVatPrompt(null)}>Giữ nguyên</button>
+                </div>
+              </div>
+            )}
             {errors.items && <p className={styles.error}>{errors.items}</p>}
-            <div className={styles.tableWrap}><table className={styles.itemsTable}>
+            <div className={`${styles.tableWrap} ${styles.itemsTableWrap}`}><table className={styles.itemsTable}>
               <thead><tr><th className={styles.dragCol}></th><th>STT</th><th>Tên và mô tả sản phẩm *</th><th>Thương hiệu</th><th>Số lượng</th><th>ĐVT</th><th>{summary.vatExcluded ? 'Đơn giá chưa VAT' : 'Đơn giá'}</th><th>{summary.vatExcluded ? 'Thành tiền chưa VAT' : 'Thành tiền'}</th>{summary.vatMode === 'per_item' && <th>VAT</th>}<th></th></tr></thead>
               <tbody>{data.items.map((item, index) => {
                 const rowKey = item.key || item.id;
@@ -756,9 +962,9 @@ export default function Quotation() {
                   className={rowClasses}
                 >
                   <td className={styles.dragHandle}><span draggable={!readOnly} onDragStart={() => setDragIndex(index)} onDragEnd={() => setDragIndex(null)} title="Kéo để sắp xếp"><FaGripVertical/></span></td>
-                  <td>{index + 1}</td>
-                  <td>
-                    <div className={productStyles.productEditor}>
+                  <td className={styles.indexCell} data-label="STT">{index + 1}</td>
+                  <td className={styles.productCell} data-label="Tên sản phẩm">
+                    <div className={productStyles.productEditor} data-item-name-index={index} onPaste={(event) => handleItemPaste(event, index)}>
                       <ProductPriceCombobox
                         tone="minh-triet"
                         ariaLabel={`Tên sản phẩm ${index + 1}`}
@@ -769,26 +975,32 @@ export default function Quotation() {
                         invalid={Boolean(errors[`item_${index}_product_name`])}
                         onChange={(value) => patchItem(index, 'product_name', value)}
                         onSelect={(priceItem, priceTier) => handleSelectPriceItem(index, priceItem, priceTier)}
+                        onRequestAddNew={readOnly ? undefined : (query) => openQuickAdd(index, query)}
                       />
                       {errors[`item_${index}_product_name`] && <small>{errors[`item_${index}_product_name`]}</small>}
                       <textarea aria-label={`Mô tả sản phẩm ${index + 1}`} placeholder="Mô tả sản phẩm (có thể nhập nhiều dòng)" value={item.description || ''} onChange={(event) => patchItem(index, 'description', event.target.value)}/>
                     </div>
                   </td>
-                  <td><input aria-label={`Thương hiệu ${index + 1}`} placeholder="Thương hiệu" value={item.brand || ''} onChange={(event) => patchItem(index, 'brand', event.target.value)}/></td>
-                  <td><input aria-label={`Số lượng ${index + 1}`} type="number" min="0.001" step="0.001" value={item.quantity} onChange={(event) => patchItem(index, 'quantity', event.target.value)}/>{errors[`item_${index}_quantity`] && <small>{errors[`item_${index}_quantity`]}</small>}</td>
-                  <td><input aria-label={`Đơn vị tính ${index + 1}`} list="units" placeholder="ĐVT" value={item.unit} onChange={(event) => patchItem(index, 'unit', event.target.value)}/></td>
-                  <td><MoneyInput aria-label={`Đơn giá ${index + 1}`} className={styles.moneyInput} value={item.unit_price} onChange={(value) => patchItem(index, 'unit_price', value)}/>{errors[`item_${index}_unit_price`] && <small>{errors[`item_${index}_unit_price`]}</small>}</td>
-                  <td className={styles.money}>{formatCurrency(Number(item.quantity) * Number(item.unit_price))}</td>
-                  {summary.vatMode === 'per_item' && <td className={styles.vatCell}>
+                  <td data-label="Thương hiệu"><input aria-label={`Thương hiệu ${index + 1}`} placeholder="Thương hiệu" value={item.brand || ''} onChange={(event) => patchItem(index, 'brand', event.target.value)}/></td>
+                  <td data-label="Số lượng"><input aria-label={`Số lượng ${index + 1}`} type="number" min="0.001" step="0.001" value={item.quantity} onChange={(event) => patchItem(index, 'quantity', event.target.value)}/>{errors[`item_${index}_quantity`] && <small>{errors[`item_${index}_quantity`]}</small>}</td>
+                  <td data-label="ĐVT"><input aria-label={`Đơn vị tính ${index + 1}`} list="units" placeholder="ĐVT" value={item.unit} onChange={(event) => patchItem(index, 'unit', event.target.value)}/></td>
+                  <td data-label={summary.vatExcluded ? 'Đơn giá chưa VAT' : 'Đơn giá'}><MoneyInput aria-label={`Đơn giá ${index + 1}`} className={styles.moneyInput} value={item.unit_price} onChange={(value) => setItemPrice(index, value)} onKeyDown={(event) => handlePriceKeyDown(event, index)}/>{errors[`item_${index}_unit_price`] && <small>{errors[`item_${index}_unit_price`]}</small>}</td>
+                  <td className={styles.money} data-label={summary.vatExcluded ? 'Thành tiền chưa VAT' : 'Thành tiền'}>{formatCurrency(Number(item.quantity) * Number(item.unit_price))}</td>
+                  {summary.vatMode === 'per_item' && <td className={styles.vatCell} data-label="VAT">
                     <select aria-label={`VAT sản phẩm ${index + 1}`} value={String(itemVatRate(item))} onChange={(event) => patchItem(index, 'vat_rate', Number(event.target.value))}>
                       {VAT_RATES.map((rate) => <option key={rate} value={rate}>{rate}%</option>)}
                     </select>
                   </td>}
-                  <td><button type="button" className={styles.danger} disabled={data.items.length === 1} onClick={() => setDeleteItemIndex(index)} aria-label={`Xóa sản phẩm ${index + 1}`}><FaTrash/></button></td>
+                  <td className={styles.rowActionsCell}>
+                    <div className={styles.rowIconActions}>
+                      <button type="button" className={styles.cloneRow} onClick={() => duplicateRow(index)} aria-label={`Nhân bản sản phẩm ${index + 1}`} title="Nhân bản dòng"><FaClone/></button>
+                      <button type="button" className={styles.danger} disabled={data.items.length === 1} onClick={() => setDeleteItemIndex(index)} aria-label={`Xóa sản phẩm ${index + 1}`} title="Xóa dòng"><FaTrash/></button>
+                    </div>
+                  </td>
                 </tr>
                 );
               })}</tbody>
-              <tfoot><tr><td colSpan={summary.vatMode === 'per_item' ? 10 : 9} className={styles.addRow}><button type="button" onClick={() => patch('items', [...data.items, newItem()])}><FaPlus/> Thêm sản phẩm</button></td></tr></tfoot>
+              <tfoot><tr><td colSpan={summary.vatMode === 'per_item' ? 10 : 9} className={styles.addRow}><button type="button" onClick={addItem}><FaPlus/> Thêm sản phẩm</button></td></tr></tfoot>
             </table><datalist id="units">{UNITS.map((unit) => <option key={unit} value={unit}/>)}</datalist></div>
 
             <div className={styles.totalsRow}>
@@ -835,7 +1047,7 @@ export default function Quotation() {
 
           <section className={styles.card}>
             <h2>Người lập báo giá</h2>
-            <div className={styles.formGrid}>
+            <div className={`${styles.formGrid} ${styles.threeColGrid}`}>
               <label>Họ tên<input value={data.prepared_by_name || ''} onChange={(event) => patch('prepared_by_name', event.target.value)}/></label>
               <label>Điện thoại<input value={data.prepared_by_phone || ''} onChange={(event) => patch('prepared_by_phone', event.target.value)}/></label>
               <label>Email<input type="email" value={data.prepared_by_email || ''} onChange={(event) => patch('prepared_by_email', event.target.value)}/></label>
@@ -940,6 +1152,9 @@ export default function Quotation() {
             <button type="button" className={styles.primary} onClick={handleCopyPreviewImage} disabled={busy === 'copy-image'}>
               <FaCopy/> {busy === 'copy-image' ? 'Đang sao chép…' : 'Sao chép hình'}
             </button>
+            <button type="button" className={styles.outlineAction} onClick={handleCopyZaloText}>
+              <FaCommentDots/> Chép tóm tắt Zalo
+            </button>
             {stamp?.url && <span className={styles.hint}>Kéo dấu mộc để đặt vị trí.</span>}
           </div>
           <PrintInvoice
@@ -1016,6 +1231,7 @@ export default function Quotation() {
           onConfirm={() => {
             removeBackup(backupKey);
             setData(emptyQuotation(profile, user));
+            setVatPrompt(null);
             setErrors({});
             setTaxLookupState('idle');
             setConfirmReset(false);
@@ -1046,10 +1262,32 @@ export default function Quotation() {
           danger
           onConfirm={() => {
             patch('items', [newItem()]);
+            setVatPrompt(null);
             setErrors((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== 'items' && !key.startsWith('item_'))));
             setConfirmClearItems(false);
           }}
           onCancel={() => setConfirmClearItems(false)}
+        />
+      )}
+
+      {pasteDialog && (
+        <PasteProductsDialog
+          initialText={pasteDialog.text}
+          priceLabel={summary.vatExcluded ? 'Đơn giá chưa VAT' : 'Đơn giá'}
+          onClose={() => setPasteDialog(null)}
+          onConfirm={insertPastedItems}
+        />
+      )}
+
+      {quickAdd && (
+        <PriceItemDialog
+          itemId={null}
+          prefill={quickAdd.prefill}
+          loadBrands={getPriceBrands}
+          saveItem={(_itemId, _token, item) => createUserPriceItem(item)}
+          submitLabel="Thêm vào bảng giá"
+          onClose={() => setQuickAdd(null)}
+          onSaved={handleQuickAddSaved}
         />
       )}
     </>

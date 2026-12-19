@@ -86,9 +86,18 @@ export function deleteQuotationDraft(id) {
   return call(supabase.rpc('delete_quotation_draft', { p_id: id }), 'Không thể xóa bản nháp.');
 }
 
-export async function searchCustomers(search) {
-  if (String(search || '').trim().length < 2) return [];
-  return (await call(supabase.rpc('search_quotation_customers', { p_search: search }), 'Không thể tìm khách hàng.')) ?? [];
+/**
+ * Saved customers for the autocomplete. An empty search returns the most recent customers
+ * (needs the updated search_quotation_customers; an older database simply returns none).
+ */
+export async function searchCustomers(search = '') {
+  const normalized = String(search || '').trim();
+  try {
+    return (await call(supabase.rpc('search_quotation_customers', { p_search: normalized }), 'Không thể tìm khách hàng.')) ?? [];
+  } catch (error) {
+    if (!normalized) return [];
+    throw error;
+  }
 }
 
 export async function listQuotationHistory(id, limit = 30) {

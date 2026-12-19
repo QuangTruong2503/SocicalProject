@@ -1,24 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import {
-  FaArrowsRotate, FaChevronLeft, FaChevronRight, FaCopy, FaFileCsv, FaFileExcel, FaFilePdf, FaPen, FaEye,
-  FaPlus, FaPrint, FaSort, FaSortDown, FaSortUp, FaTrash, FaXmark,
+  FaArrowsRotate, FaChevronLeft, FaChevronRight, FaCommentDots, FaCopy, FaFileCsv, FaFileExcel, FaFilePdf, FaPen, FaEye,
+  FaPlus, FaPrint, FaSort, FaSortDown, FaSortUp, FaSpinner, FaTrash, FaXmark,
 } from 'react-icons/fa6';
 import ConfirmDialog from '../../components/dialog/ConfirmDialog.jsx';
-import { useDebouncedValue } from '../../hooks/useDebouncedValue.js';
 import {
   deleteQuotationDraft, getQuotation, getQuotationStats, listQuotations, normalizeQuotation, setQuotationStatus,
 } from '../../services/quotationService.js';
 import { downloadCsv } from '../../utils/csv.js';
 import { formatDateTime, formatNumber, formatRelative } from '../../utils/formatters.js';
 import { formatCurrency } from '../../utils/numberFormat.js';
-import { calculateQuotation, QUOTATION_STATUSES } from '../../utils/quotation.js';
+import { calculateQuotation, formatQuotationZaloText, QUOTATION_LIST_PATH, QUOTATION_STATUSES } from '../../utils/quotation.js';
+import { loadStampAsset, loadStampPosition } from '../../utils/quotationAssets.js';
+import { copyQuotationText } from '../../utils/quotationClipboard.js';
 import { exportQuotationToExcel } from '../../utils/quotationExcel.js';
+import { exportQuotationToPdf } from '../../utils/quotationPdf.js';
+import {
+  currentMonthRange, defaultSortDesc, nextQuotationListParams, readQuotationListParams, sortParams,
+} from '../../utils/quotationList.js';
 import styles from './Quotation.module.css';
 
 const PAGE_SIZE = 50;
+const SEARCH_DEBOUNCE_MS = 300;
 const CSV_ROW_LIMIT = 5000;
 const COLUMN_COUNT = 8;
 
@@ -40,30 +46,30 @@ function SortHeader({ label, sortKey, sort, onSort, className }) {
   );
 }
 
-function StatTile({ label, value, hint, loading }) {
+/** A summary figure that also filters the list (aria-pressed shows the active filter). */
+function StatTile({ label, value, hint, loading, active = false, onClick, title, children }) {
   return (
-    <article className={styles.statTile}>
-      <span>{label}</span>
-      {loading ? <i className={styles.skeleton} aria-hidden="true"/> : <strong>{value}</strong>}
-      {hint && <small>{hint}</small>}
-    </article>
+    <div className={`${styles.statTile} ${active ? styles.statTileActive : ''}`}>
+      <button type="button" className={styles.statTileButton} aria-pressed={active} onClick={onClick} title={title}>
+        <span>{label}</span>
+        {loading ? <i className={styles.skeleton} aria-hidden="true"/> : <strong>{value}</strong>}
+        {hint && <small>{hint}</small>}
+      </button>
+      {children}
+    </div>
   );
 }
 
 export default function QuotationList() {
   const navigate = useNavigate();
-  const [searchInput, setSearchInput] = useState('');
-  const [status, setStatus] = useState('');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [mine, setMine] = useState(false);
-  const [sort, setSort] = useState({ key: 'created_at', desc: true });
-  const search = useDebouncedValue(searchInput.trim(), 300);
+  const [searchParams, setSearchParams] = useSearchParams();
+  // The URL is the source of truth for filters, sort and page (see utils/quotationList.js).
+  const { q: search, status, from, to, mine, sort, page } = readQuotationListParams(searchParams);
+  const [searchInput, setSearchInput] = useState(search);
+  const searchTimerRef = useRef(0);
+  const listReturnTo = `${QUOTATION_LIST_PATH}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
+  const returnState = { listReturnTo };
   const dateError = from && to && from > to ? 'Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.' : '';
-  const filtersKey = JSON.stringify([search, status, from, to, mine, sort]);
-  // The page belongs to one set of filters: changing a filter goes back to page 1.
-  const [pageState, setPageState] = useState({ key: filtersKey, page: 0 });
-  const page = pageState.key === filtersKey ? pageState.page : 0;
   const [table, setTable] = useState({ rows: [], totalCount: 0, loading: true, loaded: false, error: '' });
   const [stats, setStats] = useState({ data: null, error: '' });
   const [reloadToken, setReloadToken] = useState(0);
@@ -71,6 +77,13 @@ export default function QuotationList() {
   const [confirmDelete, setConfirmDelete] = useState(null);
   const [exporting, setExporting] = useState(false);
   const requestRef = useRef(0);
+
+  const updateParams = useCallback((changes, options) => {
+    setSearchParams((current) => nextQuotationListParams(current, changes, options), { replace: true });
+  }, [setSearchParams]);
+  const setPage = (nextPage) => updateParams({ page: nextPage > 0 ? nextPage + 1 : '' }, { keepPage: true });
+
+  useEffect(() => () => window.clearTimeout(searchTimerRef.current), []);
 
   useEffect(() => {
     if (dateError) return undefined;
@@ -83,6 +96,11 @@ export default function QuotationList() {
           search, status, from, to, mine, sort: sort.key, desc: sort.desc, limit: PAGE_SIZE, offset: page * PAGE_SIZE,
         });
         if (requestId !== requestRef.current) return;
+        // A page past the end (old link, rows deleted meanwhile): go back to the first page.
+        if (!result.rows.length && page > 0) {
+          updateParams({ page: '' }, { keepPage: true });
+          return;
+        }
         setTable({ rows: result.rows, totalCount: result.totalCount, loading: false, loaded: true, error: '' });
       } catch (error) {
         if (requestId !== requestRef.current) return;
@@ -92,7 +110,7 @@ export default function QuotationList() {
 
     load();
     return undefined;
-  }, [search, status, from, to, mine, sort, page, reloadToken, dateError]);
+  }, [search, status, from, to, mine, sort.key, sort.desc, page, reloadToken, dateError, updateParams]);
 
   useEffect(() => {
     let active = true;
@@ -106,17 +124,31 @@ export default function QuotationList() {
   const isPending = table.loading && !table.loaded;
   const pageCount = Math.max(1, Math.ceil(table.totalCount / PAGE_SIZE));
 
+  function handleSearchInput(value) {
+    setSearchInput(value);
+    window.clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = window.setTimeout(() => updateParams({ q: value.trim() }), SEARCH_DEBOUNCE_MS);
+  }
+
   function clearFilters() {
+    window.clearTimeout(searchTimerRef.current);
     setSearchInput('');
-    setStatus('');
-    setFrom('');
-    setTo('');
-    setMine(false);
+    updateParams({ q: '', status: '', from: '', to: '', mine: '' });
   }
 
   function handleSort(key) {
-    setSort((current) => (current.key === key ? { key, desc: !current.desc } : { key, desc: key !== 'quotation_no' }));
+    const next = sort.key === key ? { key, desc: !sort.desc } : { key, desc: defaultSortDesc(key) };
+    updateParams(sortParams(next));
   }
+
+  // Stat tiles toggle their filter; "Tổng báo giá" clears status and dates.
+  const month = currentMonthRange();
+  const isMonth = from === month.from && to === month.to;
+  const toggleStatus = (value) => updateParams({ status: status === value ? '' : value });
+  const toggleMonth = () => updateParams(isMonth ? { from: '', to: '' } : month);
+  const toggleConfirmedThisMonth = () => updateParams(status === 'confirmed' && isMonth
+    ? { status: '', from: '', to: '' }
+    : { status: 'confirmed', ...month });
 
   async function withRow(row, action, task) {
     setBusyAction(`${row.id}:${action}`);
@@ -131,13 +163,33 @@ export default function QuotationList() {
 
   const duplicate = (row) => withRow(row, 'copy', async () => {
     const source = normalizeQuotation(await getQuotation(row.id));
-    navigate('/bao-gia-minh-triet/tao-moi', { state: { copyOf: source } });
+    navigate('/bao-gia-minh-triet/tao-moi', { state: { copyOf: source, ...returnState } });
     toast.info('Đã tạo bản sao chưa lưu. Số báo giá sẽ được cấp khi lưu.');
   });
 
   const exportExcel = (row) => withRow(row, 'excel', async () => {
     const quotation = normalizeQuotation(await getQuotation(row.id));
     await exportQuotationToExcel(quotation, calculateQuotation(quotation));
+    toast.success(`Đã xuất Excel ${row.quotation_no}.`);
+  });
+
+  // PDF straight from the list, with this browser's stamp at its saved position.
+  const exportPdf = (row) => withRow(row, 'pdf', async () => {
+    const [record, stamp, stampPosition] = await Promise.all([getQuotation(row.id), loadStampAsset(), loadStampPosition()]);
+    try {
+      const quotation = normalizeQuotation(record);
+      await exportQuotationToPdf(quotation, calculateQuotation(quotation), stamp, stampPosition);
+      toast.success(`Đã tạo PDF ${row.quotation_no}.`);
+    } finally {
+      if (stamp?.url) URL.revokeObjectURL(stamp.url);
+    }
+  });
+
+  const copyZalo = (row) => withRow(row, 'zalo', async () => {
+    const quotation = normalizeQuotation(await getQuotation(row.id));
+    const ok = await copyQuotationText(formatQuotationZaloText(quotation, calculateQuotation(quotation)));
+    if (!ok) throw new Error('Không thể sao chép. Hãy thử lại hoặc dùng trình duyệt khác.');
+    toast.success(`Đã chép tóm tắt ${row.quotation_no} — dán vào Zalo để gửi khách.`);
   });
 
   const changeStatus = (row, nextStatus) => withRow(row, 'status', async () => {
@@ -200,36 +252,59 @@ export default function QuotationList() {
             <button type="button" className={styles.outlineAction} onClick={exportList} disabled={exporting || isPending}>
               <FaFileCsv/> {exporting ? 'Đang xuất…' : 'Xuất danh sách'}
             </button>
-            <button type="button" className={styles.primary} onClick={() => navigate('/bao-gia-minh-triet/tao-moi')}>
+            <button type="button" className={styles.primary} onClick={() => navigate('/bao-gia-minh-triet/tao-moi', { state: returnState })}>
               <FaPlus/> Tạo báo giá
             </button>
           </div>
         </header>
 
         <section className={styles.statGrid} aria-label={mine ? 'Thống kê báo giá của tôi' : 'Thống kê báo giá'}>
-          <StatTile label="Tổng báo giá" value={formatNumber(s?.total)} hint={`${formatNumber(s?.draft)} bản nháp`} loading={statsLoading}/>
-          <StatTile label="Đã gửi khách" value={formatNumber(s?.sent)} hint="Đang chờ phản hồi" loading={statsLoading}/>
-          <StatTile label="Khách đã xác nhận" value={formatNumber(s?.confirmed)} loading={statsLoading}/>
-          <StatTile label="Tháng này" value={`${formatCurrency(s?.month_value)} đ`} hint={`${formatNumber(s?.month_count)} báo giá (không tính đã hủy)`} loading={statsLoading}/>
-          <StatTile label="Đã xác nhận tháng này" value={`${formatCurrency(s?.month_confirmed_value)} đ`} loading={statsLoading}/>
+          <StatTile
+            label="Tổng báo giá" value={formatNumber(s?.total)} loading={statsLoading}
+            active={!status && !from && !to} onClick={() => updateParams({ status: '', from: '', to: '' })}
+            title="Bỏ lọc trạng thái và ngày"
+          >
+            <button
+              type="button" className={styles.statTileChip} aria-pressed={status === 'draft'}
+              onClick={() => toggleStatus('draft')} title="Lọc bản nháp"
+            >
+              {statsLoading ? '…' : formatNumber(s?.draft)} bản nháp
+            </button>
+          </StatTile>
+          <StatTile
+            label="Đã gửi khách" value={formatNumber(s?.sent)} hint="Đang chờ phản hồi" loading={statsLoading}
+            active={status === 'sent'} onClick={() => toggleStatus('sent')} title="Lọc báo giá đã gửi khách"
+          />
+          <StatTile
+            label="Khách đã xác nhận" value={formatNumber(s?.confirmed)} loading={statsLoading}
+            active={status === 'confirmed' && !isMonth} onClick={() => toggleStatus('confirmed')} title="Lọc báo giá khách đã xác nhận"
+          />
+          <StatTile
+            label="Tháng này" value={`${formatCurrency(s?.month_value)} đ`} hint={`${formatNumber(s?.month_count)} báo giá (không tính đã hủy)`}
+            loading={statsLoading} active={isMonth && !status} onClick={toggleMonth} title="Lọc báo giá trong tháng này"
+          />
+          <StatTile
+            label="Đã xác nhận tháng này" value={`${formatCurrency(s?.month_confirmed_value)} đ`} loading={statsLoading}
+            active={isMonth && status === 'confirmed'} onClick={toggleConfirmedThisMonth} title="Lọc báo giá đã xác nhận trong tháng này"
+          />
         </section>
 
         <section className={styles.card}>
           <div className={styles.listFilters} role="search">
             <input
               type="search"
-              placeholder="Số báo giá, khách hàng, SĐT, MST, người lập…"
+              placeholder="Số báo giá, khách hàng, SĐT, MST, tên/mã SP, người lập…"
               value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
+              onChange={(event) => handleSearchInput(event.target.value)}
               aria-label="Tìm báo giá"
             />
-            <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Trạng thái">
+            <select value={status} onChange={(event) => updateParams({ status: event.target.value })} aria-label="Trạng thái">
               <option value="">Tất cả trạng thái</option>
               {Object.entries(QUOTATION_STATUSES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
-            <label className={styles.dateFilter}>Từ ngày<input type="date" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} aria-invalid={Boolean(dateError)}/></label>
-            <label className={styles.dateFilter}>Đến ngày<input type="date" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} aria-invalid={Boolean(dateError)}/></label>
-            <label className={styles.checkFilter}><input type="checkbox" checked={mine} onChange={(event) => setMine(event.target.checked)}/> Chỉ báo giá của tôi</label>
+            <label className={styles.dateFilter}>Từ ngày<input type="date" value={from} max={to || undefined} onChange={(event) => updateParams({ from: event.target.value })} aria-invalid={Boolean(dateError)}/></label>
+            <label className={styles.dateFilter}>Đến ngày<input type="date" value={to} min={from || undefined} onChange={(event) => updateParams({ to: event.target.value })} aria-invalid={Boolean(dateError)}/></label>
+            <label className={styles.checkFilter}><input type="checkbox" checked={mine} onChange={(event) => updateParams({ mine: event.target.checked })}/> Chỉ báo giá của tôi</label>
             {hasFilters && <button type="button" onClick={clearFilters}><FaXmark/> Xóa bộ lọc</button>}
           </div>
           {dateError && <p className={styles.error} role="alert">{dateError}</p>}
@@ -251,7 +326,7 @@ export default function QuotationList() {
                 <tr>
                   <SortHeader label="Số báo giá" sortKey="quotation_no" sort={sort} onSort={handleSort}/>
                   <SortHeader label="Ngày" sortKey="quotation_date" sort={sort} onSort={handleSort}/>
-                  <th>Khách hàng</th>
+                  <SortHeader label="Khách hàng" sortKey="customer_name" sort={sort} onSort={handleSort}/>
                   <SortHeader label="Tổng tiền" sortKey="total" sort={sort} onSort={handleSort} className={styles.money}/>
                   <th>Người lập</th>
                   <th>Trạng thái</th>
@@ -276,7 +351,7 @@ export default function QuotationList() {
                   const editHref = `/bao-gia-minh-triet/${row.id}/chinh-sua`;
                   return (
                     <tr key={row.id}>
-                      <td><Link to={editHref} className={styles.quotationNo}>{row.quotation_no}</Link></td>
+                      <td><Link to={editHref} state={returnState} className={styles.quotationNo}>{row.quotation_no}</Link></td>
                       <td>{formatDate(row.quotation_date)}</td>
                       <td className={styles.customerCell}>
                         <strong>{row.customer_name}</strong>
@@ -302,13 +377,16 @@ export default function QuotationList() {
                       <td title={formatDateTime(row.created_at)}>{formatRelative(row.created_at)}</td>
                       <td>
                         <div className={styles.rowActions}>
-                          <button type="button" aria-label={`${row.can_edit ? 'Chỉnh sửa' : 'Xem'} ${row.quotation_no}`} title={row.can_edit ? 'Chỉnh sửa' : 'Xem'} onClick={() => navigate(editHref)}>
+                          <button type="button" aria-label={`${row.can_edit ? 'Chỉnh sửa' : 'Xem'} ${row.quotation_no}`} title={row.can_edit ? 'Chỉnh sửa' : 'Xem'} onClick={() => navigate(editHref, { state: returnState })}>
                             {row.can_edit ? <FaPen/> : <FaEye/>}
                           </button>
                           <button type="button" aria-label={`Sao chép ${row.quotation_no}`} title="Sao chép thành báo giá mới" onClick={() => duplicate(row)} disabled={busy}><FaCopy/></button>
                           <button type="button" aria-label={`Xuất Excel ${row.quotation_no}`} title="Xuất Excel" onClick={() => exportExcel(row)} disabled={busy}><FaFileExcel/></button>
-                          <button type="button" aria-label={`Xuất PDF ${row.quotation_no}`} title="Xuất PDF" onClick={() => navigate(`${editHref}?pdf=1`)}><FaFilePdf/></button>
-                          <button type="button" aria-label={`In ${row.quotation_no}`} title="In" onClick={() => navigate(`${editHref}?print=1`)}><FaPrint/></button>
+                          <button type="button" aria-label={`Xuất PDF ${row.quotation_no}`} title="Xuất PDF" onClick={() => exportPdf(row)} disabled={busy}>
+                            {busyAction === `${row.id}:pdf` ? <FaSpinner className={styles.spin}/> : <FaFilePdf/>}
+                          </button>
+                          <button type="button" aria-label={`Chép tóm tắt Zalo ${row.quotation_no}`} title="Chép tóm tắt Zalo" onClick={() => copyZalo(row)} disabled={busy}><FaCommentDots/></button>
+                          <button type="button" aria-label={`In ${row.quotation_no}`} title="In" onClick={() => navigate(`${editHref}?print=1`, { state: returnState })}><FaPrint/></button>
                           {row.can_edit && row.status === 'draft' && (
                             <button type="button" className={styles.danger} aria-label={`Xóa bản nháp ${row.quotation_no}`} title="Xóa bản nháp" onClick={() => setConfirmDelete(row)} disabled={busy}><FaTrash/></button>
                           )}
@@ -325,9 +403,9 @@ export default function QuotationList() {
             <nav className={styles.pagination} aria-label="Phân trang">
               <span>{formatNumber(page * PAGE_SIZE + 1)}–{formatNumber(Math.min((page + 1) * PAGE_SIZE, table.totalCount))} / {formatNumber(table.totalCount)}</span>
               <div>
-                <button type="button" onClick={() => setPageState({ key: filtersKey, page: page - 1 })} disabled={page === 0 || table.loading} aria-label="Trang trước"><FaChevronLeft/></button>
+                <button type="button" onClick={() => setPage(page - 1)} disabled={page === 0 || table.loading} aria-label="Trang trước"><FaChevronLeft/></button>
                 <span>Trang {page + 1}/{pageCount}</span>
-                <button type="button" onClick={() => setPageState({ key: filtersKey, page: page + 1 })} disabled={page + 1 >= pageCount || table.loading} aria-label="Trang sau"><FaChevronRight/></button>
+                <button type="button" onClick={() => setPage(page + 1)} disabled={page + 1 >= pageCount || table.loading} aria-label="Trang sau"><FaChevronRight/></button>
               </div>
             </nav>
           )}
