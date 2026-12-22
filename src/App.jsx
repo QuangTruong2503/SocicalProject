@@ -40,6 +40,7 @@ const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'));
 const FileConvertPage = lazy(() => import('./pages/FileConvert/FileConvertPage.jsx'));
 const ToolsPage = lazy(() => import('./pages/Tools/ToolsPage.jsx'));
 const ClearVideoPage = lazy(() => import('./pages/Tools/ClearVideoPage.jsx'));
+const MuaPage = lazy(() => import('./pages/Mua/MuaPage.jsx'));
 
 function ToolCard({ icon, title, description, link }) {
   return (
@@ -249,6 +250,8 @@ export default function App() {
             <Route path="/" element={<HomePage />} />
             <Route path="/tools" element={<ToolsPage />} />
             <Route path="/tools/clear-video" element={<ClearVideoPage />} />
+            <Route path="/tools/mua" element={<MuaPage />} />
+            <Route path="/mua" element={<ToolRedirect to="/tools/mua" />} />
             <Route path="/watermark" element={<ToolRedirect to="/tools/watermark" />} />
             <Route path="/watermark/auto" element={<ToolRedirect to="/tools/watermark/auto" />} />
             <Route path="/tools/chuyen-doi-file" element={<FileConvertPage />} />

@@ -93,3 +93,17 @@ test('canonical file conversion URL remains available without login', async () =
   assert.equal(routeState().search, '?cong-cu=gop-pdf');
   assert.match(document.body.textContent, /File conversion content/);
 });
+
+test('Múa shortcut replaces history and preserves query, fragment and state', async () => {
+  const entry = { pathname: '/mua', search: '?source=bookmark', hash: '#stage', state: { example: true } };
+  await render(entry, ANONYMOUS);
+  const { pathname, search, hash, state, type } = routeState();
+  assert.deepEqual({ pathname, search, hash, state, type }, { ...entry, pathname: '/tools/mua', type: 'REPLACE' });
+  assert.match(document.body.textContent, /Mua stage content/);
+});
+
+test('canonical Múa route is public', async () => {
+  await render('/tools/mua', ANONYMOUS);
+  assert.equal(routeState().pathname, '/tools/mua');
+  assert.match(document.body.textContent, /Mua stage content/);
+});

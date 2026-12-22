@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
-import { FiFileText, FiFolder, FiImage, FiSearch, FiShield, FiVideo, FiX } from 'react-icons/fi';
+import { FiFileText, FiFolder, FiImage, FiMousePointer, FiSearch, FiShield, FiVideo, FiX } from 'react-icons/fi';
 import { TOOL_CATALOG, filterTools } from './toolCatalog.js';
 import styles from './Tools.module.css';
 import { ZepLaoToolIcon, ZepLaoUIIcon } from '../../components/brand/ZepLaoBrand.jsx';
 
-const TOOL_ICONS = { image: FiImage, video: FiVideo, file: FiFileText };
+const TOOL_ICONS = { image: FiImage, video: FiVideo, file: FiFileText, cursor: FiMousePointer };
 
 export default function ToolsPage() {
   const [query, setQuery] = useState('');
@@ -30,7 +30,7 @@ export default function ToolsPage() {
     <div className={styles.page}>
       <Helmet>
         <title>Tools - ZepLao Tools Suite</title>
-        <meta name="description" content="Bộ sưu tập công cụ tiện ích của ZepLao: Watermark, Clear Video và Chuyển đổi file." />
+        <meta name="description" content="Bộ sưu tập công cụ tiện ích của ZepLao: Watermark, Clear Video, Chuyển đổi file và Múa." />
       </Helmet>
 
       <header className={styles.compactHeader}>

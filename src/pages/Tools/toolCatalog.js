@@ -38,6 +38,18 @@ export const TOOL_CATALOG = [
     previewTitle: 'Đúng định dạng, gọn công việc.',
     steps: ['Chọn tệp', 'Chuyển đổi', 'Tải xuống'],
   },
+  {
+    id: 'mua',
+    name: 'Múa',
+    category: 'Mô phỏng',
+    description: 'Sân khấu mô phỏng đa AI Agent thao tác tự động với 1–20 con trỏ chuột và 4 giao diện làm việc sinh động.',
+    path: '/tools/mua',
+    keywords: 'mua ai agent swarm chuot con tro mo phong dev design kanban bao gia bang tinh',
+    local: true,
+    icon: 'cursor',
+    previewTitle: 'Xem bầy AI Agent làm việc.',
+    steps: ['Chọn theme', 'Số con trỏ', 'Ping lệnh'],
+  },
 ];
 
 export function filterTools(tools, query, category) {

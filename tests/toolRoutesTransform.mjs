@@ -9,6 +9,7 @@ export async function load(url, context, nextLoad) {
     '/src/pages/WatermarkAuto.jsx': 'Automatic watermark content',
     '/src/pages/FileConvert/FileConvertPage.jsx': 'File conversion content',
     '/src/pages/AuthPage.jsx': 'Login page',
+    '/src/pages/Mua/MuaPage.jsx': 'Mua stage content',
   };
   const page = Object.entries(pages).find(([suffix]) => url.endsWith(suffix));
   if (page) return { format: 'module', source: `export default function Page() { return ${JSON.stringify(page[1])}; }`, shortCircuit: true };
