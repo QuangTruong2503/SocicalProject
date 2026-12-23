@@ -9,6 +9,7 @@ const SUSPENDED = '44444444-4444-4444-8444-444444444444';
 const LOGO_A = 'logos/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.png';
 const LOGO_B = 'logos/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.webp';
 const sql = await readFile(new URL('../supabase/migrations/20261130160000_watermark_stores.sql', import.meta.url), 'utf8');
+const presetsSql = await readFile(new URL('../supabase/migrations/20261222120000_watermark_stores_output_size_presets.sql', import.meta.url), 'utf8');
 
 async function createDatabase() {
   const db = new PGlite();
@@ -49,9 +50,11 @@ test('watermark_stores migration: idempotency, constraints, team RLS and storage
   const db = await createDatabase();
   t.after(() => db.close());
 
-  // Re-running migration twice must succeed cleanly.
+  // Re-running migrations twice must succeed cleanly.
   await db.exec(sql);
   await db.exec(sql);
+  await db.exec(presetsSql);
+  await db.exec(presetsSql);
 
   const login = async (uid, role = 'authenticated') => {
     await db.exec('reset role');
@@ -135,6 +138,23 @@ test('watermark_stores migration: idempotency, constraints, team RLS and storage
     await assert.rejects(
       () => db.query(`insert into storage.objects (bucket_id, name) values ('watermark-store-logos', $1)`, [LOGO_B]),
       (err) => err.code === '42501',
+    );
+  });
+
+  await t.test('accepts 1200-jpg and 1200-webp output_size presets and rejects invalid values', async () => {
+    await login(ADMIN);
+    const jpgRow = (await db.query(
+      `insert into public.watermark_stores (name, folder_code, output_size) values ('Shop JPG 1200', 'ShopJpg1200', '1200-jpg') returning output_size`,
+    )).rows[0];
+    const webpRow = (await db.query(
+      `insert into public.watermark_stores (name, folder_code, output_size) values ('Shop WebP 1200', 'ShopWebp1200', '1200-webp') returning output_size`,
+    )).rows[0];
+    assert.equal(jpgRow.output_size, '1200-jpg');
+    assert.equal(webpRow.output_size, '1200-webp');
+
+    await assert.rejects(
+      () => db.query(`insert into public.watermark_stores (name, folder_code, output_size) values ('Shop Bad', 'ShopBad', '9999-png')`),
+      (err) => err.code === '23514',
     );
   });
 });

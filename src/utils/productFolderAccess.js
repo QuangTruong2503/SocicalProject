@@ -4,7 +4,7 @@
  * walks the disk on its own. Product folders are read one level deep, results
  * go to "<chosen root>/Result/<product>". Source files are only read, never renamed or written.
  */
-import { nextAvailableFileName } from './watermarkAutoNaming.js';
+import { OUTPUT_EXTENSION, nextAvailableFileName } from './watermarkAutoNaming.js';
 import {
   RESULT_INDEX_FILE,
   createEmptyResultIndex,
@@ -492,7 +492,7 @@ async function entryExists(directory, name) {
   }
 }
 
-const SAFE_FILE_NAME = /^[a-z0-9][a-z0-9-]*\.jpg$/;
+const SAFE_FILE_NAME = /^[a-z0-9][a-z0-9-]*\.(?:jpg|webp)$/;
 
 /**
  * One writer per product folder and run: the only place that creates files in
@@ -537,19 +537,20 @@ export function createNamedFolderWriter(productHandle, { namedHandle = null, res
     },
 
     /**
-     * Writes `blob` as "<baseName>.jpg" (or "-2", "-3"… when taken) and
+     * Writes `blob` as "<baseName>.<ext>" (or "-2", "-3"… when taken) and
      * resolves with the final name once close() succeeded.
      * @param {string} baseName slug without extension
      * @param {Blob} blob
-     * @param {{ preferredName?: string | null }} [options] the name a failed earlier attempt reserved
+     * @param {{ preferredName?: string | null, extension?: 'jpg' | 'webp' }} [options] the name a failed earlier attempt reserved
      */
-    async write(baseName, blob, { preferredName = null } = {}) {
+    async write(baseName, blob, { preferredName = null, extension = OUTPUT_EXTENSION } = {}) {
       const target = await ensureDirectory();
       const names = await usedNames();
-      let preferred = preferredName && unfinished.has(preferredName.toLowerCase()) ? preferredName : null;
+      const ext = extension === 'webp' ? 'webp' : OUTPUT_EXTENSION;
+      let preferred = preferredName && preferredName.toLowerCase().endsWith(`.${ext}`) && unfinished.has(preferredName.toLowerCase()) ? preferredName : null;
 
       for (let attempt = 0; attempt < 10000; attempt += 1) {
-        const name = preferred || nextAvailableFileName(baseName, names);
+        const name = preferred || nextAvailableFileName(baseName, names, ext);
         preferred = null;
         if (!SAFE_FILE_NAME.test(name)) throw new FolderAccessError('write_failed', 'Tên file không hợp lệ.');
         if (await entryExists(target, name)) {
@@ -752,8 +753,9 @@ export async function readOutputImageFile(resultRoot, storeFolderCode, productFo
  */
 export async function renameOutputImageFile(resultRoot, storeFolderCode, productFolderName, oldFileName, newBaseName) {
   if (!resultRoot) throw new FolderAccessError('not_found', 'Chưa chọn nơi lưu Result.');
-  const cleanBase = String(newBaseName ?? '').trim().replace(/\.jpg$/i, '');
-  const targetName = `${cleanBase}.jpg`;
+  const ext = /\.webp$/i.test(String(oldFileName ?? '')) ? 'webp' : OUTPUT_EXTENSION;
+  const cleanBase = String(newBaseName ?? '').trim().replace(/\.(?:jpg|webp)$/i, '');
+  const targetName = `${cleanBase}.${ext}`;
   if (!SAFE_FILE_NAME.test(targetName)) {
     throw new FolderAccessError('write_failed', 'Tên file chỉ dùng chữ thường không dấu, số và dấu gạch ngang (ví dụ: may-khoan-mat-truoc).');
   }

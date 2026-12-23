@@ -1,4 +1,4 @@
-import { loadWatermarkImage, processWatermark, resizeBlob } from '../hooks/useWatermarkProcessor.js';
+import { loadWatermarkImage, optimizeBlob, processWatermark, resizeBlob } from '../hooks/useWatermarkProcessor.js';
 import { createThumbnailBlob } from './imageThumbnail.js';
 import { MAX_OUTPUT_DIMENSION } from './watermarkRender.js';
 
@@ -127,8 +127,15 @@ export function createWatermarkEngine() {
     });
   }
 
-  async function renderOnMainThread(file, options, maxDimension) {
-    const blob = await processWatermark(file, logoCanvas, { ...options, maxDimension, quality: JPEG_QUALITY });
+  async function renderOnMainThread(file, options, maxDimension, overrides = {}) {
+    const blob = await processWatermark(file, logoCanvas, {
+      ...options,
+      maxDimension,
+      quality: JPEG_QUALITY,
+      ...(overrides.mimeType ? { mimeType: overrides.mimeType } : {}),
+      ...(overrides.targetMinBytes ? { targetMinBytes: overrides.targetMinBytes } : {}),
+      ...(overrides.targetMaxBytes ? { targetMaxBytes: overrides.targetMaxBytes } : {}),
+    });
     const thumbBlob = await createThumbnailBlob(blob, THUMB_DIMENSION);
     return { blob, thumbBlob, engine: 'main' };
   }
@@ -153,7 +160,7 @@ export function createWatermarkEngine() {
     /**
      * @param {File | Blob} file
      * @param {Record<string, unknown>} options watermark options (size, opacity, tiled, logoPosition, margin)
-     * @param {{ maxDimension?: number }} [overrides] e.g. a smaller size for previews. Omitted → MAX_OUTPUT_DIMENSION;
+     * @param {{ maxDimension?: number, mimeType?: string, targetMinBytes?: number, targetMaxBytes?: number }} [overrides] e.g. a smaller size for previews or adaptive 1200px JPG/WebP. Omitted → MAX_OUTPUT_DIMENSION;
      *   KEEP_ORIGINAL_SIZE (0) → no downscaling at all, in the worker and in the fallback alike.
      * @returns {Promise<{ blob: Blob, thumbBlob: Blob, engine: 'worker' | 'main' }>}
      */
@@ -172,6 +179,9 @@ export function createWatermarkEngine() {
             maxDimension,
             thumbDimension: THUMB_DIMENSION,
             quality: JPEG_QUALITY,
+            ...(overrides.mimeType ? { mimeType: overrides.mimeType } : {}),
+            ...(overrides.targetMinBytes ? { targetMinBytes: overrides.targetMinBytes } : {}),
+            ...(overrides.targetMaxBytes ? { targetMaxBytes: overrides.targetMaxBytes } : {}),
           });
           return { blob: result.blob, thumbBlob: result.thumbBlob, engine: 'worker' };
         } catch (error) {
@@ -181,7 +191,7 @@ export function createWatermarkEngine() {
         }
       }
 
-      return renderOnMainThread(file, options, maxDimension);
+      return renderOnMainThread(file, options, maxDimension, overrides);
     },
 
     /** Letterboxed resize (e.g. 800×600) for downloads. */
@@ -195,6 +205,19 @@ export function createWatermarkEngine() {
         }
       }
       return resizeBlob(blob, width, height);
+    },
+
+    /** Proportional resize + adaptive compression (e.g. 1200px JPG/WebP targeting 100–250 KB). */
+    async optimize(blob, options = {}) {
+      if (await ensureWorker()) {
+        try {
+          const result = await callWorker({ type: 'optimize', blob, ...options });
+          return result.blob;
+        } catch (error) {
+          console.warn('[watermarkEngine] worker optimize failed, retrying on main thread', error);
+        }
+      }
+      return optimizeBlob(blob, options);
     },
 
     dispose() {

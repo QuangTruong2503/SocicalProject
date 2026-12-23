@@ -390,6 +390,24 @@ export default function WatermarkGallery({
                 </button>
               </li>
               <li>
+                <button className="wm-dropdown-item" onClick={() => handleDownload('1200-jpg')} type="button">
+                  <span className="wm-inline-icon" aria-hidden="true">★</span>
+                  <div>
+                    <div className="wm-dropdown-title">Đề xuất: 1200 px · JPG</div>
+                    <small className="wm-muted-text">Giảm dung lượng 100–250 KB · giữ nguyên độ nét</small>
+                  </div>
+                </button>
+              </li>
+              <li>
+                <button className="wm-dropdown-item" onClick={() => handleDownload('1200-webp')} type="button">
+                  <span className="wm-inline-icon" aria-hidden="true">★</span>
+                  <div>
+                    <div className="wm-dropdown-title">Đề xuất: 1200 px · WebP</div>
+                    <small className="wm-muted-text">Giảm dung lượng 100–250 KB · giữ nguyên độ nét</small>
+                  </div>
+                </button>
+              </li>
+              <li>
                 <button className="wm-dropdown-item" onClick={() => handleDownload('800x600')} type="button">
                   <span className="wm-inline-icon" aria-hidden="true">▭</span>
                   <div>

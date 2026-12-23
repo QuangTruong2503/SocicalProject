@@ -6,6 +6,128 @@ export const MAX_OUTPUT_DIMENSION = 4096;
 /** maxDimension value that keeps the decoded (EXIF-oriented) size: fitWithin() never scales for 0. */
 export const KEEP_ORIGINAL_SIZE = 0;
 
+export const OUTPUT_SIZE_PRESETS = Object.freeze([
+  Object.freeze({
+    id: '800x600',
+    label: '800 × 600 px (giữ tỷ lệ + nền trắng)',
+    shortLabel: '800 × 600',
+    previewLabel: 'Khung 800 × 600 px',
+    hint: 'Ảnh xuất dạng JPG. 800 × 600 giữ tỷ lệ và thêm nền trắng khi cần.',
+    extension: 'jpg',
+    mimeType: 'image/jpeg',
+  }),
+  Object.freeze({
+    id: '1200-jpg',
+    label: 'Đề xuất: 1200 px · JPG (100–250 KB, giữ độ nét)',
+    shortLabel: '1200 px · JPG (Đề xuất)',
+    previewLabel: 'Đề xuất 1200 px · JPG (100–250 KB)',
+    hint: 'Giảm dung lượng nhưng giữ nguyên độ nét: cạnh dài tối đa 1200 px (giữ tỷ lệ, không phóng to ảnh nhỏ), định dạng JPG mục tiêu 100–250 KB.',
+    extension: 'jpg',
+    mimeType: 'image/jpeg',
+    recommended: true,
+    maxDimension: 1200,
+    targetMinBytes: 100 * 1024,
+    targetMaxBytes: 250 * 1024,
+  }),
+  Object.freeze({
+    id: '1200-webp',
+    label: 'Đề xuất: 1200 px · WebP (100–250 KB, giữ độ nét)',
+    shortLabel: '1200 px · WebP (Đề xuất)',
+    previewLabel: 'Đề xuất 1200 px · WebP (100–250 KB)',
+    hint: 'Giảm dung lượng nhưng giữ nguyên độ nét: cạnh dài tối đa 1200 px (giữ tỷ lệ, không phóng to ảnh nhỏ), định dạng WebP mục tiêu 100–250 KB.',
+    extension: 'webp',
+    mimeType: 'image/webp',
+    recommended: true,
+    maxDimension: 1200,
+    targetMinBytes: 100 * 1024,
+    targetMaxBytes: 250 * 1024,
+  }),
+  Object.freeze({
+    id: 'original',
+    label: 'Kích thước gốc',
+    shortLabel: 'Kích thước gốc',
+    previewLabel: 'Kích thước gốc',
+    hint: 'Ảnh xuất dạng JPG, giữ nguyên kích thước gốc của ảnh.',
+    extension: 'jpg',
+    mimeType: 'image/jpeg',
+  }),
+]);
+
+export const OUTPUT_SIZE_IDS = Object.freeze(OUTPUT_SIZE_PRESETS.map((preset) => preset.id));
+
+const OUTPUT_SIZE_PRESET_MAP = new Map(OUTPUT_SIZE_PRESETS.map((preset) => [preset.id, preset]));
+
+export function normalizeOutputSize(value) {
+  return OUTPUT_SIZE_PRESET_MAP.has(value) ? value : '800x600';
+}
+
+export function getOutputSizePreset(value) {
+  return OUTPUT_SIZE_PRESET_MAP.get(normalizeOutputSize(value));
+}
+
+export function getOutputExtension(value) {
+  return getOutputSizePreset(value).extension;
+}
+
+export function getOutputMimeType(value) {
+  return getOutputSizePreset(value).mimeType;
+}
+
+/**
+ * Binary-searches encoding quality (integer percent `minQuality..maxQuality`)
+ * so the resulting Blob stays within `[targetMinBytes, targetMaxBytes]` while
+ * maximizing sharpness when the initial encode is smaller than `targetMinBytes`.
+ */
+export async function encodeAdaptiveBlob(
+  encodeAt,
+  {
+    targetMinBytes = 100 * 1024,
+    targetMaxBytes = 250 * 1024,
+    minQuality = 45,
+    maxQuality = 92,
+    initialQuality = 86,
+  } = {},
+) {
+  const q0 = Math.max(minQuality, Math.min(maxQuality, Math.round(initialQuality)));
+  const buf0 = await encodeAt(q0 / 100);
+  if (buf0.size <= targetMaxBytes) {
+    if (buf0.size >= targetMinBytes || q0 >= maxQuality) return buf0;
+    const highBuf = await encodeAt(maxQuality / 100);
+    if (highBuf.size <= targetMaxBytes) return highBuf;
+    let lo = q0 + 1;
+    let hi = maxQuality - 1;
+    let best = buf0;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const candidate = await encodeAt(mid / 100);
+      if (candidate.size <= targetMaxBytes) {
+        best = candidate;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
+
+  let lo = minQuality;
+  let hi = q0 - 1;
+  let bestUnder = null;
+  let smallest = buf0;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = await encodeAt(mid / 100);
+    if (candidate.size < smallest.size) smallest = candidate;
+    if (candidate.size <= targetMaxBytes) {
+      bestUnder = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return bestUnder || smallest;
+}
+
 export const LOGO_POSITIONS = [
   'top-left', 'top-center', 'top-right',
   'center-left', 'center', 'center-right',

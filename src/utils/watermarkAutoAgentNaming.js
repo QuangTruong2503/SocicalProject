@@ -3,6 +3,7 @@
  * in /tools/watermark/auto (0 API calls, cross-session matching, and multi-store SEO support).
  */
 import { IMAGE_NAME_LIMITS, composeSuggestedName, slugifyFileName } from '../../supabase/functions/suggest-image-names/imageNaming.js';
+import { getOutputExtension } from './watermarkRender.js';
 import { fallbackBaseName } from './watermarkAutoNaming.js';
 import { getOutputFolderName } from './watermarkAutoFolderNames.js';
 import {
@@ -278,7 +279,7 @@ export function parseAgentPastedText(rawText, entries = []) {
  * Uses 3-tier resilient matching (Vân tay nguồn -> ID ảnh -> Sản phẩm + Ảnh nguồn)
  * so imports still match 100% even after a page reload.
  */
-export function resolveImportedImageNames({ rows = [], products = [], stores = [] }) {
+export function resolveImportedImageNames({ rows = [], products = [], stores = [], outputSize = '800x600' }) {
   if (!rows.length) {
     throw new Error('Không tìm thấy dòng tên ảnh nào để nhập.');
   }
@@ -388,23 +389,25 @@ export function resolveImportedImageNames({ rows = [], products = [], stores = [
       const storePreviews = {};
       for (const store of stores) {
         const sKey = storeFolderKeyOf(store.folderCode);
+        const storeExt = getOutputExtension(store.outputSize);
         if (storeSlugs[sKey]) {
-          storePreviews[store.id] = `${storeSlugs[sKey]}.jpg`;
+          storePreviews[store.id] = `${storeSlugs[sKey]}.${storeExt}`;
         } else if (sharedSlug) {
           storePreviews[store.id] = `${composeStoreFileBaseName({
             suggestedName: sharedSlug,
             productName: matched.productName,
             position: matched.position,
             store,
-          })}.jpg`;
+          })}.${storeExt}`;
         }
       }
+      const sharedExt = getOutputExtension(outputSize);
       previewRows.push({
         cacheKey: matched.cacheKey,
         imageId: matched.imageId,
         productName: matched.productName,
         sourceName: matched.sourceName,
-        sharedName: sharedSlug ? `${sharedSlug}.jpg` : '',
+        sharedName: sharedSlug ? `${sharedSlug}.${sharedExt}` : '',
         storePreviews,
       });
     }

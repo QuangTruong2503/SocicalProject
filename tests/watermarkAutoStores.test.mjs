@@ -299,3 +299,94 @@ test('custom per-store output root & inline rename conflict protection', async (
   const okName = await renameOutputImageFile(customRoot, STORE_C.folderCode, 'SP 1', 'existing-1.jpg', 'renamed-clean');
   assert.equal(okName, 'renamed-clean.jpg');
 });
+
+test('recommended 1200px JPG/WebP store presets: validation, preview extension & multi-store WebP output', async () => {
+  const webpValidation = validateStoreDraft({
+    name: 'Store WebP',
+    folderCode: 'StoreWebP',
+    outputSize: '1200-webp',
+    nameSuffix: 'sw',
+  }, []);
+  assert.equal(webpValidation.ok, true);
+  assert.equal(webpValidation.normalized.outputSize, '1200-webp');
+  assert.ok(previewStoreFileName(webpValidation.normalized).endsWith('-sw.webp'));
+
+  const jpgValidation = validateStoreDraft({
+    name: 'Store JPG',
+    folderCode: 'StoreJPG',
+    outputSize: '1200-jpg',
+    nameSuffix: 'sj',
+  }, [webpValidation.normalized]);
+  assert.equal(jpgValidation.ok, true);
+  assert.equal(jpgValidation.normalized.outputSize, '1200-jpg');
+  assert.ok(previewStoreFileName(jpgValidation.normalized).endsWith('-sj.jpg'));
+
+  const parent = makeTree('WebpParent', { 'SP WebP': { '01.jpg': JPEG } });
+  const renderOverrides = [];
+  const resizes = [];
+  const engine = {
+    async setLogo() {},
+    async render(file, _opts, overrides) {
+      renderOverrides.push(overrides);
+      return { blob: new Blob([`wm(${file.name})`], { type: overrides.mimeType || 'image/jpeg' }) };
+    },
+    async resize(_blob, w, h) {
+      resizes.push([w, h]);
+      return new Blob(['resized']);
+    },
+  };
+  const runner = createAutoRunner({
+    engine,
+    pickDirectory: async () => parent,
+    createAiImageDataUrl: async () => 'data:image/jpeg;base64,AA==',
+    requestNames: async ({ productName, images }) => ({
+      data: {
+        items: images.map((img) => ({ imageId: img.id, suggestedName: `${productName.toLowerCase().replace(/\s+/g, '-')}-goc-chinh`, needsReview: false })),
+        failed: [],
+      },
+    }),
+    checkSession: async () => true,
+  });
+
+  const storeWebp = { id: 'store-w', ...webpValidation.normalized, logoUrl: 'blob:logo-w' };
+  const storeJpg = { id: 'store-j', ...jpgValidation.normalized, logoUrl: 'blob:logo-j' };
+  runner.setStores([storeWebp, storeJpg], new Map());
+  runner.setTargetStoreIds([storeWebp.id, storeJpg.id]);
+  await runner.addParentFolder();
+
+  const startRes = await runner.start({
+    storeTargets: [
+      { store: storeWebp, logoUrl: storeWebp.logoUrl, renderOptions: storeWebp.watermarkOptions, outputSize: '1200-webp', model: 'gpt-6-luna', prompt: 'Default', resultRoot: null },
+      { store: storeJpg, logoUrl: storeJpg.logoUrl, renderOptions: storeJpg.watermarkOptions, outputSize: '1200-jpg', model: 'gpt-6-luna', prompt: 'Default', resultRoot: null },
+    ],
+    onlyMissingImages: true,
+  });
+  assert.equal(startRes.ok, true);
+  await runner.idle();
+
+  assert.equal(resizes.length, 0, '1200px presets must not letterbox to 800x600');
+  assert.deepEqual(renderOverrides[0], {
+    maxDimension: 1200,
+    mimeType: 'image/webp',
+    targetMinBytes: 100 * 1024,
+    targetMaxBytes: 250 * 1024,
+  });
+  assert.deepEqual(renderOverrides[1], {
+    maxDimension: 1200,
+    mimeType: 'image/jpeg',
+    targetMinBytes: 100 * 1024,
+    targetMaxBytes: 250 * 1024,
+  });
+
+  const webpDir = await (await (await parent.getDirectoryHandle('Result')).getDirectoryHandle('StoreWebP')).getDirectoryHandle('SP WebP');
+  const jpgDir = await (await (await parent.getDirectoryHandle('Result')).getDirectoryHandle('StoreJPG')).getDirectoryHandle('SP WebP');
+  const webpNames = [];
+  for await (const name of webpDir.keys()) webpNames.push(name);
+  const jpgNames = [];
+  for await (const name of jpgDir.keys()) jpgNames.push(name);
+  assert.ok(webpNames[0].endsWith('-sw.webp'), webpNames[0]);
+  assert.ok(jpgNames[0].endsWith('-sj.jpg'), jpgNames[0]);
+
+  const renamedWebp = await renameOutputImageFile(parent, 'StoreWebP', 'SP WebP', webpNames[0], 'doi-ten-webp');
+  assert.equal(renamedWebp, 'doi-ten-webp.webp');
+});

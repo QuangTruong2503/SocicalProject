@@ -31,6 +31,9 @@ function friendlyStoreError(error, fallback) {
     if (/name/i.test(message)) return 'Tên cửa hàng đã tồn tại.';
     return 'Cửa hàng bị trùng tên hoặc mã thư mục.';
   }
+  if (code === '23514' && /watermark_stores_output_size_check/i.test(message)) {
+    return 'Cơ sở dữ liệu chưa cập nhật kích thước ảnh đề xuất (1200 px JPG/WebP). Quản trị viên hãy chạy migration 20261222120000_watermark_stores_output_size_presets.sql trên Supabase.';
+  }
   if (code === '42501' || /row-level security|permission denied/i.test(message)) {
     return 'Chỉ quản trị viên mới được thêm hoặc chỉnh sửa cửa hàng.';
   }

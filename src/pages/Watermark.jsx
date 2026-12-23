@@ -35,6 +35,7 @@ import {
 import { runBatchDownload } from '../utils/watermarkDownload.js';
 import { createWatermarkEngine } from '../utils/watermarkEngine.js';
 import { DEFAULT_OPTIONS, mergeWatermarkOptions } from '../utils/watermarkOptions.js';
+import { getOutputSizePreset } from '../utils/watermarkRender.js';
 import {
   MAX_COPY_SOURCE_IMAGES,
   captureAndDownloadSourceImages,
@@ -623,10 +624,23 @@ export default function Watermark() {
     taskRef.current = task;
     setIsDownloading(true);
 
-    const names = getUniqueFileNames(items);
+    const isRecommended = mode === '1200-jpg' || mode === '1200-webp';
+    const preset = isRecommended ? getOutputSizePreset(mode) : null;
+    const names = getUniqueFileNames(items, preset ? preset.extension : 'jpg');
     setDownloadProgress({ current: 0, total, percent: 0, message: 'Đang chuẩn bị file tải xuống…' });
     const loadingToastId = toast.loading(`Đang chuẩn bị tải xuống (0/${total})…`);
-    const prepare = (item) => (mode === '800x600' ? engine.resize(item.blob, 800, 600) : Promise.resolve(item.blob));
+    const prepare = (item) => {
+      if (mode === '800x600') return engine.resize(item.blob, 800, 600);
+      if (preset) {
+        return engine.optimize(item.blob, {
+          maxDimension: preset.maxDimension,
+          mimeType: preset.mimeType,
+          targetMinBytes: preset.targetMinBytes,
+          targetMaxBytes: preset.targetMaxBytes,
+        });
+      }
+      return Promise.resolve(item.blob);
+    };
     const reportProgress = (done, message) => {
       setDownloadProgress({ current: done, total, percent: Math.round((done / total) * 100), message });
       toast.update(loadingToastId, { render: `${message}…`, progress: done / total });

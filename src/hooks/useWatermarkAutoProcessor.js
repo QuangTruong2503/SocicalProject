@@ -25,7 +25,7 @@ import {
   scanProductFolder,
   writeResultIndex,
 } from '../utils/productFolderAccess.js';
-import { KEEP_ORIGINAL_SIZE, MAX_OUTPUT_DIMENSION } from '../utils/watermarkRender.js';
+import { KEEP_ORIGINAL_SIZE, MAX_OUTPUT_DIMENSION, getOutputSizePreset, normalizeOutputSize } from '../utils/watermarkRender.js';
 import { fallbackBaseName, normalizeProductName, outputBaseName, validateProductName } from '../utils/watermarkAutoNaming.js';
 import { getOutputFolderName, prepareFolderNameChanges, validateFolderRenameConflicts } from '../utils/watermarkAutoFolderNames.js';
 import {
@@ -1168,7 +1168,11 @@ export function createAutoRunner(overrides = {}) {
     const writer = target.writers.get(productId);
     const prepared = [];
     const cancelPrepared = () => cancelImages(prepared.map((item) => item.id));
-    const maxDimension = config.outputSize === 'original' ? KEEP_ORIGINAL_SIZE : MAX_OUTPUT_DIMENSION;
+    const preset = getOutputSizePreset(config.outputSize);
+    const maxDimension = preset.id === 'original' ? KEEP_ORIGINAL_SIZE : (preset.maxDimension || MAX_OUTPUT_DIMENSION);
+    const renderOverrides = preset.targetMaxBytes
+      ? { maxDimension, mimeType: preset.mimeType, targetMinBytes: preset.targetMinBytes, targetMaxBytes: preset.targetMaxBytes }
+      : { maxDimension };
 
     // 1. read + logo, in source order
     for (const id of ids) {
@@ -1204,7 +1208,7 @@ export function createAutoRunner(overrides = {}) {
       setImage(id, { status: 'rendering' });
       try {
         // Always from the original file, so a retry never stamps the logo twice.
-        const { blob } = await deps.engine.render(file, config.renderOptions, { maxDimension });
+        const { blob } = await deps.engine.render(file, config.renderOptions, renderOverrides);
         if (!isCurrent(target)) return;
         prepared.push({ id, file, blob });
         if (firstRender) {
@@ -1333,7 +1337,11 @@ export function createAutoRunner(overrides = {}) {
       setImage(item.id, { status: 'writing' });
       segment.write.attempted += 1;
       try {
-        const name = await writer.write(outputBaseName(image.suggestion.name, product.name, image.position), output, { preferredName: image.outputName });
+        const name = await writer.write(
+          outputBaseName(image.suggestion.name, product.name, image.position),
+          output,
+          { preferredName: image.outputName, ...(preset.extension !== 'jpg' ? { extension: preset.extension } : {}) },
+        );
         segment.write.written += 1;
         if (image.suggestion.aiRunId) segment.applied.set(image.suggestion.aiRunId, (segment.applied.get(image.suggestion.aiRunId) || 0) + 1);
         // A finished file is reported even if the run was stopped meanwhile.
@@ -1399,7 +1407,11 @@ export function createAutoRunner(overrides = {}) {
     const writer = storeRun.writers.get(productId);
     const prepared = [];
     const cancelPrepared = () => cancelStoreItems(storeRun, prepared.map((item) => item.key));
-    const maxDimension = storeRun.outputSize === 'original' ? KEEP_ORIGINAL_SIZE : MAX_OUTPUT_DIMENSION;
+    const preset = getOutputSizePreset(storeRun.outputSize);
+    const maxDimension = preset.id === 'original' ? KEEP_ORIGINAL_SIZE : (preset.maxDimension || MAX_OUTPUT_DIMENSION);
+    const renderOverrides = preset.targetMaxBytes
+      ? { maxDimension, mimeType: preset.mimeType, targetMinBytes: preset.targetMinBytes, targetMaxBytes: preset.targetMaxBytes }
+      : { maxDimension };
 
     // 1. read + logo, in source order
     for (const key of keys) {
@@ -1433,7 +1445,7 @@ export function createAutoRunner(overrides = {}) {
       }
       setStoreItem(storeRun, key, { status: 'rendering' });
       try {
-        const { blob } = await deps.engine.render(file, storeRun.renderOptions, { maxDimension });
+        const { blob } = await deps.engine.render(file, storeRun.renderOptions, renderOverrides);
         if (!isCurrent(target)) return;
         prepared.push({ key, file, blob });
         if (firstRender) {
@@ -1644,7 +1656,10 @@ export function createAutoRunner(overrides = {}) {
             position: current.position,
             store: storeRun.store,
           });
-        const name = await writer.write(baseName, output, { preferredName: current.outputName });
+        const name = await writer.write(baseName, output, {
+          preferredName: current.outputName,
+          ...(preset.extension !== 'jpg' ? { extension: preset.extension } : {}),
+        });
         segment.write.written += 1;
         if (current.suggestion.aiRunId) {
           segment.applied.set(current.suggestion.aiRunId, (segment.applied.get(current.suggestion.aiRunId) || 0) + 1);
@@ -2025,7 +2040,7 @@ export function createAutoRunner(overrides = {}) {
           store: target.store,
           logoUrl: target.logoUrl,
           renderOptions: Object.freeze({ ...target.renderOptions }),
-          outputSize: target.outputSize || target.store.outputSize || '800x600',
+          outputSize: normalizeOutputSize(target.outputSize || target.store.outputSize),
           model: target.model,
           prompt: target.prompt,
           resultRoot: storeRoot,
@@ -2046,7 +2061,7 @@ export function createAutoRunner(overrides = {}) {
         mode: 'multi_store',
         imageBatchId: deps.newId(),
         config: Object.freeze({
-          outputSize: storeRuns[0]?.outputSize || '800x600',
+          outputSize: normalizeOutputSize(storeRuns[0]?.outputSize),
           onlyMissingImages,
           namingSource,
           storeNames: storeRuns.map((sr) => sr.store.name),
@@ -2077,7 +2092,7 @@ export function createAutoRunner(overrides = {}) {
       id: (runSeq += 1),
       mode: 'single',
       imageBatchId: deps.newId(),
-      config: Object.freeze({ ...config, renderOptions: Object.freeze({ ...config.renderOptions }) }),
+      config: Object.freeze({ ...config, outputSize: normalizeOutputSize(config.outputSize), renderOptions: Object.freeze({ ...config.renderOptions }) }),
       productIds: ready.map((product) => product.id),
       writers: createResultCollection(resultRoot, [...products.values()].map((product) => ({ ...product, folderName: getOutputFolderName(product) }))),
       resultRoot,

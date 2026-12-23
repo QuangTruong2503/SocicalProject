@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createThumbnailBlob } from '../../utils/imageThumbnail.js';
+import { getOutputSizePreset } from '../../utils/watermarkRender.js';
 
 const PREVIEW_SOURCE_DIMENSION = 1080;
 const PREVIEW_OUTPUT_DIMENSION = 720;
@@ -106,7 +107,7 @@ export default function WatermarkLivePreview({ images, engine, options, logoVers
             </button>
           </div>
         ) : (
-          <small>{outputSize === '800x600' ? 'Khung 800 × 600 px' : 'Bản thu nhỏ'}</small>
+          <small>{outputSize === 'original' ? 'Bản thu nhỏ' : getOutputSizePreset(outputSize).previewLabel}</small>
         )}
       </div>
       <div className="wm-live-preview-frame">

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import WatermarkControls from '../WatermarkControls.jsx';
 import { DEFAULT_OPTIONS } from '../../../utils/watermarkOptions.js';
+import { OUTPUT_SIZE_PRESETS, getOutputSizePreset } from '../../../utils/watermarkRender.js';
 import {
   STORE_COLOR_PALETTE,
   STORE_LIMITS,
@@ -197,9 +198,11 @@ function StoreEditorModal({ open, store, existingStores, busy, error, onSave, on
               onChange={(event) => setDraft((current) => ({ ...current, outputSize: event.target.value }))}
               disabled={busy}
             >
-              <option value="800x600">800 × 600 px (letterbox nền trắng)</option>
-              <option value="original">Kích thước gốc</option>
+              {OUTPUT_SIZE_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>{preset.label}</option>
+              ))}
             </select>
+            <small className="wm-muted-text">{getOutputSizePreset(draft.outputSize).hint}</small>
           </label>
         </div>
 
@@ -539,7 +542,7 @@ export default function StoreManagerPanel({
                     <span className="wma-store-badge">
                       {store.namingMode === 'ai_fresh' ? 'AI riêng (SEO)' : 'Tái sử dụng AI'}
                     </span>
-                    <span className="wma-store-badge">{store.outputSize === 'original' ? 'Kích thước gốc' : '800 × 600'}</span>
+                    <span className="wma-store-badge">{getOutputSizePreset(store.outputSize).shortLabel}</span>
                     {(store.namePrefix || store.nameSuffix) && (
                       <span className="wma-store-badge" title={`Tên mẫu: ${previewStoreFileName(store)}`}>
                         {[store.namePrefix && `${store.namePrefix}-*`, store.nameSuffix && `*-${store.nameSuffix}`].filter(Boolean).join(' · ')}
