@@ -1,7 +1,7 @@
 import dayjs from 'dayjs';
 import { numberToVietnamese } from './numberToVietnamese.js';
 import { formatCurrency } from './numberFormat.js';
-import { quotationCompany } from '../data/quotationCompany.js';
+import { getQuotationCompany, quotationCompany } from '../data/quotationCompany.js';
 
 export const QUOTATION_STATUSES = {
   draft: 'Bản nháp',
@@ -77,29 +77,32 @@ export function parseFlexibleNumber(value, fallback = 0) {
   return negative ? -number : number;
 }
 
-export function emptyQuotation(profile = {}, user = {}) {
+export function emptyQuotation(profile = {}, user = {}, companyCode = 'minh_triet') {
   const safeProfile = profile || {};
   const safeUser = user || {};
+  const company = getQuotationCompany(companyCode);
   return {
-    id: '', quotation_no: '', quotation_date: dayjs().format('YYYY-MM-DD'),
+    id: '', company_code: company.code, quotation_no: '', quotation_date: dayjs().format('YYYY-MM-DD'),
     customer_id: '', customer_name: '', contact_name: '', phone: '', email: '',
     address: '', tax_code: '', note: '', discount_type: 'amount', discount_value: 0,
     shipping_fee: 0, vat_mode: 'included', status: 'draft', items: [newItem()],
-    terms: { ...DEFAULT_TERMS },
+    terms: { ...company.defaultTerms },
     prepared_by_name: safeProfile.full_name || safeProfile.username || safeUser.email || '',
     prepared_by_phone: safeProfile.phone || '',
     prepared_by_email: safeProfile.email || safeUser.email || '',
   };
 }
 
-export function normalizeLocalQuotation(value, profile = {}, user = {}) {
-  const base = emptyQuotation(profile, user);
+export function normalizeLocalQuotation(value, profile = {}, user = {}, companyCode = 'minh_triet') {
+  const company = getQuotationCompany(value?.company_code || companyCode);
+  const base = emptyQuotation(profile, user, company.code);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return base;
   const sourceItems = Array.isArray(value.items) && value.items.length ? value.items : base.items;
   return {
     ...base,
     ...value,
-    terms: { ...DEFAULT_TERMS, ...(value.terms && typeof value.terms === 'object' ? value.terms : {}) },
+    company_code: company.code,
+    terms: { ...company.defaultTerms, ...(value.terms && typeof value.terms === 'object' ? value.terms : {}) },
     items: sourceItems.map((item) => ({
       ...newItem(),
       ...(item && typeof item === 'object' ? item : {}),
@@ -234,11 +237,12 @@ const hasProductContent = (item) => Boolean(String(item?.product_name || '').tri
 /**
  * Plain-text summary to paste into Zalo/chat. Never includes the internal `note`.
  */
-export function formatQuotationZaloText(quotation, summary) {
+export function formatQuotationZaloText(quotation, summary, companyCode = quotation?.company_code || 'minh_triet') {
+  const company = getQuotationCompany(companyCode);
   const money = (value) => `${formatCurrency(value)} đ`;
   const date = dayjs(quotation.quotation_date);
   const lines = [
-    `BÁO GIÁ — ${quotationCompany.name}`,
+    `BÁO GIÁ — ${company.name}`,
     `Số BG: ${quotation.quotation_no || 'Bản nháp (chưa cấp số)'} | Ngày: ${date.isValid() ? date.format('DD/MM/YYYY') : '—'}`,
     `Khách hàng: ${String(quotation.customer_name || '').trim() || '—'}`,
     '',
@@ -275,6 +279,7 @@ export function formatQuotationZaloText(quotation, summary) {
   if (validity) lines.push(`Hiệu lực: ${validity}`);
   const preparedBy = [quotation.prepared_by_name, quotation.prepared_by_phone].map((value) => String(value || '').trim()).filter(Boolean);
   if (preparedBy.length) lines.push(`Người báo giá: ${preparedBy.join(' · ')}`);
+  if (company.bank) lines.push(`STK: ${company.bank.accountNo} · ${company.bank.bankName} · ${company.bank.accountName}`);
   return lines.join('\n');
 }
 
@@ -293,9 +298,10 @@ export function validateQuotation(data, draft = false) {
   return errors;
 }
 
-export function quotationPayload(data, status) {
+export function quotationPayload(data, status, companyCode = data?.company_code || 'minh_triet') {
+  const company = getQuotationCompany(companyCode);
   return {
-    ...data, status, company_name: quotationCompany.name,
+    ...data, status, company_code: company.code, company_name: company.name,
     items: (data.items || []).filter((item) => item.product_name?.trim() || item.description?.trim()).map((item, index) => ({
       product_id: item.product_id || '', product_code: item.product_code || '',
       product_name: (item.product_name || item.description || '').trim(),
@@ -339,10 +345,12 @@ export function editableSnapshot(data) {
 }
 
 /** A new, unsaved quotation with the same customer and products (number assigned on save). */
-export function copyQuotationForNew(source, profile, user) {
-  const base = emptyQuotation(profile, user);
+export function copyQuotationForNew(source, profile, user, companyCode = source?.company_code || 'minh_triet') {
+  const company = getQuotationCompany(companyCode);
+  const base = emptyQuotation(profile, user, company.code);
   return {
     ...base,
+    company_code: company.code,
     customer_id: source.customer_id || '',
     customer_name: source.customer_name || '',
     contact_name: source.contact_name || '',
@@ -355,7 +363,7 @@ export function copyQuotationForNew(source, profile, user) {
     discount_value: source.discount_value || 0,
     shipping_fee: source.shipping_fee || 0,
     vat_mode: source.vat_mode || 'included',
-    terms: { ...DEFAULT_TERMS, ...(source.terms || {}) },
+    terms: { ...company.defaultTerms, ...(source.terms || {}) },
     items: (source.items?.length ? source.items : base.items).map((item) => ({
       ...newItem(),
       product_name: item.product_name || '',
@@ -369,11 +377,14 @@ export function copyQuotationForNew(source, profile, user) {
   };
 }
 
-export const QUOTATION_LIST_PATH = '/bao-gia-minh-triet';
+export const QUOTATION_LIST_PATH = quotationCompany.basePath;
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The list URL (with its filter query) to return to from the editor; anything else falls back. */
-export function quotationListReturnPath(value, fallback = QUOTATION_LIST_PATH) {
-  return typeof value === 'string' && /^\/bao-gia-minh-triet(?:\?[^#]*)?$/.test(value) ? value : fallback;
+export function quotationListReturnPath(value, fallback = QUOTATION_LIST_PATH, basePath = QUOTATION_LIST_PATH) {
+  const pattern = new RegExp(`^${escapeRegExp(basePath)}(?:\\?[^#]*)?$`);
+  return typeof value === 'string' && pattern.test(value) ? value : fallback;
 }
 
 export function fileSlug(value) {

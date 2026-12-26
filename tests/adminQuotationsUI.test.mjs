@@ -14,6 +14,7 @@ const {MemoryRouter,Routes,Route,useLocation}=await import('react-router-dom');
 const {default:AdminQuotationsPage}=await import('../src/pages/Admin/AdminQuotationsPage.jsx');
 let root;
 const STD={id:'standard-1',kind:'standard',quotation_no:'MT-001',quotation_date:'2026-10-15',customer_name:'Khách Minh Triết',contact_name:'Liên hệ A',phone:'0901234567',creator_name:'Nhân viên A',status:'draft',total:100,updated_at:'2026-10-15T00:00:00Z',deleted_at:null};
+const MINH_TAM={...STD,id:'mtam-1',kind:'minh_tam',quotation_no:'BGMT-20261226-0001',customer_name:'Khách Minh Tâm'};
 const KNM={...STD,id:'knm-1',kind:'knm',quotation_no:'KNM-001',customer_name:'Khách KNM',status:null};
 const response=(rows,total=rows.length)=>({data:{rows,total_count:total,summary:{total,value:100,draft:1,confirmed:0,month:1,recent:1},creators:[]},error:null});
 const missing=()=>({data:null,error:{code:'PGRST202'}});
@@ -154,4 +155,11 @@ test('invalid date ranges never issue a request or leave stale actions enabled',
   await render('/admin/quotations?from=2026-10-15&to=2026-10-01');
   assert.equal(calls,0);assert.match(document.querySelector('[role="alert"]').textContent,/Ngày bắt đầu/);
   assert.equal(byLabel('Xóa MT-001'),null);
+});
+test('Minh Tâm tab lists minh_tam kind and links to /bao-gia-minh-tam editor',async()=>{
+  globalThis.__adminQuotationRpc=(name,args)=>name==='admin_list_quotations'?response([args.p_kind==='minh_tam'?MINH_TAM:STD]):response([]);
+  await render();
+  await click(byText('Minh Tâm'));
+  assert.match(tableText(),/BGMT-20261226-0001/);
+  assert.equal(document.querySelector('tbody a').getAttribute('href'),'/bao-gia-minh-tam/mtam-1/chinh-sua');
 });

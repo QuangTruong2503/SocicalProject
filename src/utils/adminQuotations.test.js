@@ -7,9 +7,13 @@ test('URL filters validate kind/status/sort/creator and clamp page', () => {
   assert.equal(filters.kind,'knm'); assert.equal(filters.status,''); assert.equal(filters.sort,'created_at');
   assert.equal(filters.creator,''); assert.equal(filters.page,0); assert.equal(filters.from,'');
   assert.equal(readAdminQuotationFilters(new URLSearchParams('page=3')).page,2);
+  const mt = readAdminQuotationFilters(new URLSearchParams('kind=minh_tam&status=sent'));
+  assert.equal(mt.kind,'minh_tam'); assert.equal(mt.status,'sent');
 });
 test('quotation links use row kind and safe admin return paths preserve filters', () => {
   assert.equal(quotationHref({kind:'knm',id:'one'}),'/bao-gia-knm/one/chinh-sua');
+  assert.equal(quotationHref({kind:'minh_tam',id:'two'}),'/bao-gia-minh-tam/two/chinh-sua');
+  assert.equal(quotationHref({kind:'standard',id:'three'}),'/bao-gia-minh-triet/three/chinh-sua');
   assert.equal(adminQuotationReturnPath('/admin/quotations?kind=knm&page=3','fallback'),'/admin/quotations?kind=knm&page=3');
   for (const bad of ['https://evil.invalid','//evil.invalid','/admin/quotations-evil','/other',null]) assert.equal(adminQuotationReturnPath(bad,'fallback'),'fallback');
   assert.equal(formatQuotationDate('2026-10-15'),'15/10/2026');

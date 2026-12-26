@@ -4,7 +4,7 @@ import { FaEnvelope, FaGlobe, FaLocationDot, FaPhone } from 'react-icons/fa6';
 import { formatCurrency } from '../../utils/numberFormat.js';
 import { buildSummaryRows, itemVatRate, TERM_LABELS } from '../../utils/quotation.js';
 import styles from '../../pages/Quotation/Quotation.module.css';
-import { quotationCompany } from '../../data/quotationCompany.js';
+import { getQuotationCompany } from '../../data/quotationCompany.js';
 import productStyles from '../../pages/Quotation/QuotationProduct.module.css';
 
 function setRef(ref, value) {
@@ -24,12 +24,13 @@ function computeValidUntil(quotation) {
 const formatSignedCurrency = (value) => (value < 0 ? `-${formatCurrency(Math.abs(value))}` : formatCurrency(value));
 
 const PrintInvoice = forwardRef(function PrintInvoice({
-  quotation, summary, preview = false,
+  quotation, summary, companyCode, preview = false,
   stamp, stampPosition, stampEditable = false, onStampDrag, onStampDragEnd,
 }, ref) {
   const containerRef = useRef(null);
   const footerRef = useRef(null);
   const draggingRef = useRef(false);
+  const company = getQuotationCompany(companyCode || quotation?.company_code || 'minh_triet');
 
   const handlePointerDown = (event) => {
     if (!stampEditable) return;
@@ -65,19 +66,20 @@ const PrintInvoice = forwardRef(function PrintInvoice({
   return <div
     ref={(node) => { containerRef.current = node; setRef(ref, node); }}
     className={`${styles.printSheet} ${preview ? styles.previewSheet : ''}`}
+    data-company={company.code}
   >
     <header className={styles.invoiceHeader}>
       <div className={styles.invoiceHeaderLeft}>
-        <img className={styles.invoiceLogo} src={quotationCompany.logo} alt="Logo công ty"/>
+        <img className={styles.invoiceLogo} src={company.logo} alt={`Logo ${company.shortName}`}/>
         <div className={styles.invoiceCompanyBlock}>
-          <h1>{quotationCompany.name}</h1>
-          <p>{quotationCompany.address}</p>
-          <p>MST: {quotationCompany.taxCode} &nbsp;|&nbsp; Điện thoại: {quotationCompany.phone}</p>
-          <p>Email: {quotationCompany.email}</p>
+          <h1>{company.name}</h1>
+          <p>{company.address}</p>
+          <p>MST: {company.taxCode} &nbsp;|&nbsp; Điện thoại: {company.phone}</p>
+          <p>Email: {company.email}</p>
         </div>
       </div>
       <div className={styles.invoiceTagline}>
-        {quotationCompany.tagline.split('\n').map((line) => <div key={line}>{line}</div>)}
+        {company.tagline.split('\n').map((line) => <div key={line}>{line}</div>)}
       </div>
     </header>
 
@@ -176,9 +178,20 @@ const PrintInvoice = forwardRef(function PrintInvoice({
 
     <p className={styles.invoiceClosing}>Trân trọng kính chào Quý khách hàng!</p>
 
-    <div className={styles.invoiceSignatureRow} ref={footerRef}>
+    <div className={`${styles.invoiceSignatureRow} ${company.bank ? styles.invoiceSignatureRowWithBank : ''}`} ref={footerRef}>
+      {company.bank && (
+        <div className={styles.invoiceBankCard}>
+          <div className={styles.invoiceBankHeader}>THÔNG TIN CHUYỂN KHOẢN</div>
+          <div className={styles.invoiceBankBody}>
+            <div className={styles.invoiceBankRow}><span>Chủ tài khoản</span><b>{company.bank.accountName}</b></div>
+            <div className={styles.invoiceBankRow}><span>Số tài khoản</span><b className={styles.invoiceBankAccount}>{company.bank.accountNo}</b></div>
+            <div className={styles.invoiceBankRow}><span>Ngân hàng</span><b>{company.bank.bankName}</b></div>
+            <div className={styles.invoiceBankRow}><span>Địa chỉ NH</span><b>{company.bank.branchAddress}</b></div>
+          </div>
+        </div>
+      )}
       <div className={styles.invoiceSignatureBlock}>
-        <b>{quotationCompany.name}</b>
+        <b>{company.name}</b>
         {stamp?.url && (
           <img
             src={stamp.url}
@@ -202,12 +215,12 @@ const PrintInvoice = forwardRef(function PrintInvoice({
 
     <div className={styles.invoiceFooter}>
       <div className={styles.invoiceFooterContacts}>
-        <span><FaPhone/> {quotationCompany.phone}</span>
-        <span><FaEnvelope/> {quotationCompany.email}</span>
-        <span><FaGlobe/> {quotationCompany.website}</span>
-        <span><FaLocationDot/> {quotationCompany.address}</span>
+        <span><FaPhone/> {company.phone}</span>
+        <span><FaEnvelope/> {company.email}</span>
+        <span><FaGlobe/> {company.website}</span>
+        <span><FaLocationDot/> {company.footerAddress || company.address}</span>
       </div>
-      <div className={styles.invoiceFooterTagline}>—— {quotationCompany.footerTagline} ——</div>
+      <div className={styles.invoiceFooterTagline}>—— {company.footerTagline} ——</div>
     </div>
   </div>;
 });

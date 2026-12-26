@@ -9,7 +9,7 @@ import { changeAdminQuotation, getAdminQuotation, listAdminQuotations } from '..
 import { normalizeQuotation } from '../../services/quotationService.js';
 import { normalizeKnmQuotation } from '../../utils/knmQuotation.js';
 import { formatCurrency } from '../../utils/numberFormat.js';
-import { csvQuotationRows, formatQuotationDate, quotationHref, readAdminQuotationFilters } from '../../utils/adminQuotations.js';
+import { csvQuotationRows, formatQuotationDate, isStandardQuotationKind, quotationHref, readAdminQuotationFilters } from '../../utils/adminQuotations.js';
 import { downloadCsv, formatDateTime, formatNumber } from './adminUtils.js';
 import { QUOTATION_STATUSES } from '../../utils/quotation.js';
 import { SortHeader } from './AdminTableParts.jsx';
@@ -46,8 +46,10 @@ export default function AdminQuotationsPage() {
   const loading = table.key !== key || table.loading || waitingSearch;
   const usable = !loading && !dateError && !table.error;
   const rows = usable ? table.rows : [];
-  const title = kind === 'standard' ? 'Minh Triết' : 'KNM';
-  const columnCount = kind === 'standard' ? 8 : 7;
+  const standardKind = isStandardQuotationKind(kind);
+  const title = kind === 'minh_tam' ? 'Minh Tâm' : kind === 'standard' ? 'Minh Triết' : 'KNM';
+  const createPath = kind === 'minh_tam' ? '/bao-gia-minh-tam/tao-moi' : kind === 'standard' ? '/bao-gia-minh-triet/tao-moi' : '/bao-gia-knm';
+  const columnCount = standardKind ? 8 : 7;
   const pageCount = Math.max(1, Math.ceil(table.totalCount / PAGE_SIZE));
   const hasFilters = Boolean(filters.search || status || from || to || creator);
 
@@ -123,8 +125,9 @@ export default function AdminQuotationsPage() {
       const {record} = await getAdminQuotation(row.kind,row.id);
       if (!mounted.current) return;
       if (record.deleted_at) { toast.error('Báo giá đã được xóa. Hãy làm mới danh sách.'); setReloadToken((value) => value + 1); return; }
-      const copyOf = row.kind === 'standard' ? normalizeQuotation(record) : {company:record.company,quotation:normalizeKnmQuotation(record.quotation)};
-      navigate(row.kind === 'standard' ? '/bao-gia-minh-triet/tao-moi' : '/bao-gia-knm',{state:{copyOf,adminReturnTo:returnTo}});
+      const rowIsStandard = isStandardQuotationKind(row.kind);
+      const copyOf = rowIsStandard ? normalizeQuotation(record) : {company:record.company,quotation:normalizeKnmQuotation(record.quotation)};
+      navigate(row.kind === 'minh_tam' ? '/bao-gia-minh-tam/tao-moi' : row.kind === 'standard' ? '/bao-gia-minh-triet/tao-moi' : '/bao-gia-knm',{state:{copyOf,adminReturnTo:returnTo}});
       toast.info('Đã tạo bản sao chưa lưu. Số mới được cấp khi lưu.');
     } catch (error) { if (mounted.current) toast.error(error.message); }
     finally { copyLock.current = false; if (mounted.current) setCopyBusy(''); }
@@ -149,7 +152,7 @@ export default function AdminQuotationsPage() {
     ['quotation_date:desc','Ngày báo giá: mới nhất'],['quotation_date:asc','Ngày báo giá: cũ nhất'],
     ['quotation_no:asc','Số báo giá: tăng dần'],['quotation_no:desc','Số báo giá: giảm dần'],
     ['total:desc','Giá trị: cao đến thấp'],['total:asc','Giá trị: thấp đến cao'],
-    ...(table.enhanced === false && kind === 'standard' ? [] : [['customer_name:asc','Khách hàng: A–Z'],['customer_name:desc','Khách hàng: Z–A']]),
+    ...(table.enhanced === false && standardKind ? [] : [['customer_name:asc','Khách hàng: A–Z'],['customer_name:desc','Khách hàng: Z–A']]),
     ...(deleted ? [['deleted_at:desc','Xóa gần nhất'],['deleted_at:asc','Xóa cũ nhất']] : []),
   ];
   const monthPrefix = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Ho_Chi_Minh',year:'numeric',month:'2-digit'}).format(new Date());
@@ -163,8 +166,8 @@ export default function AdminQuotationsPage() {
   const tiles = [
     ['Kết quả lọc',formatNumber(summary.total),'Theo loại và bộ lọc đang chọn'],
     [table.enhanced === false ? 'Giá trị trang này' : 'Giá trị báo giá',`${formatCurrency(summary.value)} ₫`,'Không cộng báo giá đã hủy'],
-    [kind === 'standard' ? 'Bản nháp' : 'Ngày báo giá trong tháng',formatNumber(kind === 'standard' ? summary.draft : summary.month),table.enhanced === false ? 'Trong trang hiện tại' : 'Trong kết quả lọc'],
-    [kind === 'standard' ? 'Khách đã xác nhận' : 'Cập nhật trong 7 ngày',formatNumber(kind === 'standard' ? summary.confirmed : summary.recent),table.enhanced === false ? 'Trong trang hiện tại' : 'Trong kết quả lọc'],
+    [standardKind ? 'Bản nháp' : 'Ngày báo giá trong tháng',formatNumber(standardKind ? summary.draft : summary.month),table.enhanced === false ? 'Trong trang hiện tại' : 'Trong kết quả lọc'],
+    [standardKind ? 'Khách đã xác nhận' : 'Cập nhật trong 7 ngày',formatNumber(standardKind ? summary.confirmed : summary.recent),table.enhanced === false ? 'Trong trang hiện tại' : 'Trong kết quả lọc'],
   ];
   const confirmLabel = confirmation?.action === 'restore' ? 'Khôi phục' : confirmation?.action === 'delete' ? 'Chuyển vào thùng rác' : confirmation?.status === 'cancelled' ? 'Hủy báo giá' : 'Đổi trạng thái';
 
@@ -185,18 +188,18 @@ export default function AdminQuotationsPage() {
   return <>
     <Helmet><title>Quản lý báo giá · Quản trị</title></Helmet>
     <div className={styles.page}>
-      <header className={styles.header}><div><span className={styles.eyebrow}>QUẢN TRỊ HỆ THỐNG</span><h1>Quản lý báo giá</h1><p>Tra cứu, theo dõi và quản lý báo giá Minh Triết và KNM.</p></div>
+      <header className={styles.header}><div><span className={styles.eyebrow}>QUẢN TRỊ HỆ THỐNG</span><h1>Quản lý báo giá</h1><p>Tra cứu, theo dõi và quản lý báo giá Minh Triết, Minh Tâm và KNM.</p></div>
         <div className={styles.headerActions}><button type="button" className={styles.button} onClick={() => setReloadToken((value) => value + 1)} disabled={loading || actionBusy}><FaArrowsRotate aria-hidden="true" /> Làm mới</button>
           <button type="button" className={styles.button} onClick={exportCsv} disabled={!usable || exporting || !table.totalCount} title="Xuất tối đa 5.000 dòng phù hợp bộ lọc"><FaFileCsv aria-hidden="true" /> {exporting ? 'Đang xuất…' : 'Xuất CSV'}</button>
-          <Link className={`${styles.button} ${styles.primary}`} to={kind === 'standard' ? '/bao-gia-minh-triet/tao-moi' : '/bao-gia-knm'} state={{adminReturnTo:returnTo}}><FaPlus aria-hidden="true" /> Tạo báo giá</Link></div>
+          <Link className={`${styles.button} ${styles.primary}`} to={createPath} state={{adminReturnTo:returnTo}}><FaPlus aria-hidden="true" /> Tạo báo giá</Link></div>
       </header>
-      <div className={styles.switches}><div role="group" aria-label="Loại báo giá">{[['standard','Minh Triết'],['knm','KNM']].map(([value,label]) => <button type="button" key={value} aria-pressed={kind === value} onClick={() => updateFilters({kind:value,status:'',creator:''})}>{label}</button>)}</div>
+      <div className={styles.switches}><div role="group" aria-label="Loại báo giá">{[['standard','Minh Triết'],['minh_tam','Minh Tâm'],['knm','KNM']].map(([value,label]) => <button type="button" key={value} aria-pressed={kind === value} onClick={() => updateFilters({kind:value,status:'',creator:''})}>{label}</button>)}</div>
         <div role="group" aria-label="Khu vực lưu trữ"><button type="button" aria-pressed={!deleted} onClick={() => updateFilters({deleted:false,sort:sort === 'deleted_at' ? 'created_at' : sort})}>Đang dùng</button><button type="button" aria-pressed={deleted} onClick={() => updateFilters({deleted:true,sort:'deleted_at',desc:true})}><FaTrash aria-hidden="true" /> Thùng rác</button></div></div>
       <section className={styles.stats} aria-label="Thống kê kết quả lọc">{tiles.map(([label,value,hint]) => <article key={label}><span>{label}</span><strong>{summaryReady ? value : '—'}</strong><small>{hint}</small></article>)}</section>
       <section className={styles.card} aria-label={`Danh sách báo giá ${title}`}>
         <div className={`${styles.filters} ${kind === 'knm' ? styles.knmFilters : ''}`}>
           <label className={styles.search}>Tìm báo giá<input type="search" value={filters.search} placeholder="Số báo giá, khách hàng, điện thoại, người lập…" onChange={(event) => updateFilters({search:event.target.value},true)} /></label>
-          {kind === 'standard' && <label>Trạng thái<select value={status} onChange={(event) => updateFilters({status:event.target.value})}><option value="">Tất cả trạng thái</option>{Object.entries(QUOTATION_STATUSES).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
+          {standardKind && <label>Trạng thái<select value={status} onChange={(event) => updateFilters({status:event.target.value})}><option value="">Tất cả trạng thái</option>{Object.entries(QUOTATION_STATUSES).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
           <label>Từ ngày<input type="date" value={from} max={to || undefined} aria-invalid={Boolean(dateError)} onChange={(event) => updateFilters({from:event.target.value})} /></label>
           <label>Đến ngày<input type="date" value={to} min={from || undefined} aria-invalid={Boolean(dateError)} onChange={(event) => updateFilters({to:event.target.value})} /></label>
           <label>Người lập<select value={creator} disabled={table.enhanced === false} onChange={(event) => updateFilters({creator:event.target.value})}><option value="">Tất cả người lập</option>{creator && !table.creators.some((item) => item.id === creator) && <option value={creator}>Người lập đang lọc</option>}{table.creators.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -211,9 +214,9 @@ export default function AdminQuotationsPage() {
           <table className={styles.table} role="table" aria-label={`Báo giá ${title}`}><thead><tr>
             <SortHeader label="Số báo giá" sortKey="quotation_no" sort={sortState} onSort={onSort} />
             <SortHeader label="Ngày báo giá" sortKey="quotation_date" sort={sortState} onSort={onSort} />
-            {table.enhanced === false && kind === 'standard' ? <th>Khách hàng</th> : <SortHeader label="Khách hàng" sortKey="customer_name" sort={sortState} onSort={onSort} />}
+            {table.enhanced === false && standardKind ? <th>Khách hàng</th> : <SortHeader label="Khách hàng" sortKey="customer_name" sort={sortState} onSort={onSort} />}
             <th>Liên hệ</th><SortHeader label="Tổng tiền (₫)" sortKey="total" sort={sortState} onSort={onSort} align="right" />
-            <th>Người lập</th>{kind === 'standard' && <th>Trạng thái</th>}<th>Thao tác</th>
+            <th>Người lập</th>{standardKind && <th>Trạng thái</th>}<th>Thao tác</th>
           </tr></thead><tbody>
             {dateError ? <tr className={styles.empty}><td colSpan={columnCount}>Kiểm tra lại khoảng ngày để xem kết quả.</td></tr>
               : loading ? <tr className={styles.empty}><td colSpan={columnCount}>Đang tải báo giá…</td></tr>
@@ -226,7 +229,7 @@ export default function AdminQuotationsPage() {
                       <td data-label="Liên hệ"><span>{row.contact_name || '—'}</span>{row.phone && <a className={styles.phone} href={`tel:${row.phone.replace(/[^\d+]/g,'')}`}>{row.phone}</a>}</td>
                       <td data-label="Tổng tiền" className={styles.money}>{formatCurrency(row.total)} ₫</td>
                       <td data-label="Người lập">{row.creator_name || 'Chưa có thông tin'}</td>
-                      {kind === 'standard' && <td data-label="Trạng thái"><span className={`${styles.badge} ${styles[`status_${row.status}`] ?? ''}`}>{QUOTATION_STATUSES[row.status] ?? row.status}</span>{!deleted && <select className={styles.statusControl} aria-label={`Đổi trạng thái ${row.quotation_no}`} value={row.status} onChange={(event) => { if (event.target.value !== row.status) askAction(row,'status',event.target.value); }}>{Object.entries(QUOTATION_STATUSES).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select>}</td>}
+                      {standardKind && <td data-label="Trạng thái"><span className={`${styles.badge} ${styles[`status_${row.status}`] ?? ''}`}>{QUOTATION_STATUSES[row.status] ?? row.status}</span>{!deleted && <select className={styles.statusControl} aria-label={`Đổi trạng thái ${row.quotation_no}`} value={row.status} onChange={(event) => { if (event.target.value !== row.status) askAction(row,'status',event.target.value); }}>{Object.entries(QUOTATION_STATUSES).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select>}</td>}
                       <td data-label="Thao tác">{rowActions(row)}</td>
                     </tr>)}
           </tbody></table>

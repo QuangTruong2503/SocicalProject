@@ -70,6 +70,15 @@
   --ppc-wholesale-hover: rgba(7, 62, 104, 0.18);
 }
 
+.toneMinhTam {
+  --ppc-accent: #d95f02;
+  --ppc-accent-text: #b84b00;
+  --ppc-accent-soft: rgba(217, 95, 2, 0.1);
+  --ppc-accent-border: rgba(217, 95, 2, 0.35);
+  --ppc-wholesale-bg: rgba(217, 95, 2, 0.1);
+  --ppc-wholesale-hover: rgba(217, 95, 2, 0.18);
+}
+
 :global([data-theme="dark"]) .popover {
   --ppc-accent: #4ade80;
   --ppc-accent-text: #4ade80;
@@ -88,6 +97,15 @@
   --ppc-accent-border: rgba(59, 142, 208, 0.45);
   --ppc-wholesale-bg: rgba(59, 142, 208, 0.18);
   --ppc-wholesale-hover: rgba(59, 142, 208, 0.28);
+}
+
+:global([data-theme="dark"]) .toneMinhTam {
+  --ppc-accent: #fb923c;
+  --ppc-accent-text: #fdba74;
+  --ppc-accent-soft: rgba(251, 146, 60, 0.16);
+  --ppc-accent-border: rgba(251, 146, 60, 0.45);
+  --ppc-wholesale-bg: rgba(251, 146, 60, 0.18);
+  --ppc-wholesale-hover: rgba(251, 146, 60, 0.28);
 }
 
 .popoverHeader {

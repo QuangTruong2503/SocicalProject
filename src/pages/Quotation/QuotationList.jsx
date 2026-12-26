@@ -10,10 +10,11 @@ import ConfirmDialog from '../../components/dialog/ConfirmDialog.jsx';
 import {
   deleteQuotationDraft, getQuotation, getQuotationStats, listQuotations, normalizeQuotation, setQuotationStatus,
 } from '../../services/quotationService.js';
+import { getQuotationCompany } from '../../data/quotationCompany.js';
 import { downloadCsv } from '../../utils/csv.js';
 import { formatDateTime, formatNumber, formatRelative } from '../../utils/formatters.js';
 import { formatCurrency } from '../../utils/numberFormat.js';
-import { calculateQuotation, formatQuotationZaloText, QUOTATION_LIST_PATH, QUOTATION_STATUSES } from '../../utils/quotation.js';
+import { calculateQuotation, formatQuotationZaloText, QUOTATION_STATUSES } from '../../utils/quotation.js';
 import { loadStampAsset, loadStampPosition } from '../../utils/quotationAssets.js';
 import { copyQuotationText } from '../../utils/quotationClipboard.js';
 import { exportQuotationToExcel } from '../../utils/quotationExcel.js';
@@ -60,14 +61,15 @@ function StatTile({ label, value, hint, loading, active = false, onClick, title,
   );
 }
 
-export default function QuotationList() {
+export default function QuotationList({ companyCode = 'minh_triet' }) {
+  const company = getQuotationCompany(companyCode);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   // The URL is the source of truth for filters, sort and page (see utils/quotationList.js).
   const { q: search, status, from, to, mine, sort, page } = readQuotationListParams(searchParams);
   const [searchInput, setSearchInput] = useState(search);
   const searchTimerRef = useRef(0);
-  const listReturnTo = `${QUOTATION_LIST_PATH}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
+  const listReturnTo = `${company.basePath}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
   const returnState = { listReturnTo };
   const dateError = from && to && from > to ? 'Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.' : '';
   const [table, setTable] = useState({ rows: [], totalCount: 0, loading: true, loaded: false, error: '' });
@@ -93,7 +95,7 @@ export default function QuotationList() {
       setTable((current) => ({ ...current, loading: true }));
       try {
         const result = await listQuotations({
-          search, status, from, to, mine, sort: sort.key, desc: sort.desc, limit: PAGE_SIZE, offset: page * PAGE_SIZE,
+          search, status, from, to, mine, sort: sort.key, desc: sort.desc, limit: PAGE_SIZE, offset: page * PAGE_SIZE, companyCode: company.code,
         });
         if (requestId !== requestRef.current) return;
         // A page past the end (old link, rows deleted meanwhile): go back to the first page.
@@ -110,15 +112,15 @@ export default function QuotationList() {
 
     load();
     return undefined;
-  }, [search, status, from, to, mine, sort.key, sort.desc, page, reloadToken, dateError, updateParams]);
+  }, [search, status, from, to, mine, sort.key, sort.desc, page, reloadToken, dateError, updateParams, company.code]);
 
   useEffect(() => {
     let active = true;
-    getQuotationStats(mine)
+    getQuotationStats(mine, company.code)
       .then((data) => { if (active) setStats({ data, error: '' }); })
       .catch((error) => { if (active) setStats({ data: null, error: error.message }); });
     return () => { active = false; };
-  }, [mine, reloadToken]);
+  }, [mine, reloadToken, company.code]);
 
   const hasFilters = Boolean(searchInput || status || from || to || mine);
   const isPending = table.loading && !table.loaded;
@@ -163,7 +165,7 @@ export default function QuotationList() {
 
   const duplicate = (row) => withRow(row, 'copy', async () => {
     const source = normalizeQuotation(await getQuotation(row.id));
-    navigate('/bao-gia-minh-triet/tao-moi', { state: { copyOf: source, ...returnState } });
+    navigate(`${company.basePath}/tao-moi`, { state: { copyOf: source, ...returnState } });
     toast.info('Đã tạo bản sao chưa lưu. Số báo giá sẽ được cấp khi lưu.');
   });
 
@@ -175,10 +177,14 @@ export default function QuotationList() {
 
   // PDF straight from the list, with this browser's stamp at its saved position.
   const exportPdf = (row) => withRow(row, 'pdf', async () => {
-    const [record, stamp, stampPosition] = await Promise.all([getQuotation(row.id), loadStampAsset(), loadStampPosition()]);
+    const [record, stamp, stampPosition] = await Promise.all([
+      getQuotation(row.id),
+      loadStampAsset(company.code),
+      loadStampPosition(company.code),
+    ]);
     try {
       const quotation = normalizeQuotation(record);
-      await exportQuotationToPdf(quotation, calculateQuotation(quotation), stamp, stampPosition);
+      await exportQuotationToPdf(quotation, calculateQuotation(quotation), stamp, stampPosition, company.code);
       toast.success(`Đã tạo PDF ${row.quotation_no}.`);
     } finally {
       if (stamp?.url) URL.revokeObjectURL(stamp.url);
@@ -187,7 +193,7 @@ export default function QuotationList() {
 
   const copyZalo = (row) => withRow(row, 'zalo', async () => {
     const quotation = normalizeQuotation(await getQuotation(row.id));
-    const ok = await copyQuotationText(formatQuotationZaloText(quotation, calculateQuotation(quotation)));
+    const ok = await copyQuotationText(formatQuotationZaloText(quotation, calculateQuotation(quotation), company.code));
     if (!ok) throw new Error('Không thể sao chép. Hãy thử lại hoặc dùng trình duyệt khác.');
     toast.success(`Đã chép tóm tắt ${row.quotation_no} — dán vào Zalo để gửi khách.`);
   });
@@ -199,7 +205,7 @@ export default function QuotationList() {
       rows: current.rows.map((item) => (item.id === row.id ? { ...item, status: result.status, updated_at: result.updated_at } : item)),
     }));
     toast.success(`${row.quotation_no}: ${QUOTATION_STATUSES[result.status]}`);
-    getQuotationStats(mine).then((data) => setStats({ data, error: '' })).catch(() => {});
+    getQuotationStats(mine, company.code).then((data) => setStats({ data, error: '' })).catch(() => {});
   });
 
   async function removeDraft() {
@@ -215,7 +221,9 @@ export default function QuotationList() {
   async function exportList() {
     setExporting(true);
     try {
-      const { rows, totalCount } = await listQuotations({ search, status, from, to, mine, sort: sort.key, desc: sort.desc, limit: CSV_ROW_LIMIT });
+      const { rows, totalCount } = await listQuotations({
+        search, status, from, to, mine, sort: sort.key, desc: sort.desc, limit: CSV_ROW_LIMIT, companyCode: company.code,
+      });
       if (!rows.length) {
         toast.info('Không có báo giá để xuất.');
         return;
@@ -226,7 +234,7 @@ export default function QuotationList() {
           row.quotation_no, formatDate(row.quotation_date), row.customer_name, row.contact_name, row.phone,
           Number(row.total) || 0, row.prepared_by_name, QUOTATION_STATUSES[row.status], formatDateTime(row.created_at),
         ]),
-        `danh-sach-bao-gia-${new Date().toISOString().slice(0, 10)}.csv`,
+        `danh-sach-bao-gia-${company.code === 'minh_tam' ? 'minh-tam-' : ''}${new Date().toISOString().slice(0, 10)}.csv`,
       );
       if (totalCount > rows.length) toast.warning(`Chỉ xuất ${formatNumber(rows.length)}/${formatNumber(totalCount)} báo giá đầu tiên.`);
     } catch (error) {
@@ -241,10 +249,13 @@ export default function QuotationList() {
 
   return (
     <>
-      <Helmet><title>Danh sách báo giá · Minh Triết</title></Helmet>
-      <div className={styles.page}>
+      <Helmet><title>{`Danh sách báo giá · ${company.shortName}`}</title></Helmet>
+      <div className={styles.page} data-company={company.code}>
         <header className={styles.pageHeader}>
-          <div><span>QUẢN LÝ BÁO GIÁ</span><h1>DANH SÁCH BÁO GIÁ</h1></div>
+          <div>
+            <span>{company.code === 'minh_tam' ? 'QUẢN LÝ BÁO GIÁ MINH TÂM' : 'QUẢN LÝ BÁO GIÁ'}</span>
+            <h1>{company.code === 'minh_tam' ? 'DANH SÁCH BÁO GIÁ MINH TÂM' : 'DANH SÁCH BÁO GIÁ'}</h1>
+          </div>
           <div className={styles.actions}>
             <button type="button" className={styles.outlineAction} onClick={() => setReloadToken((token) => token + 1)} disabled={table.loading}>
               <FaArrowsRotate className={table.loading ? styles.spin : undefined}/> Làm mới
@@ -252,7 +263,7 @@ export default function QuotationList() {
             <button type="button" className={styles.outlineAction} onClick={exportList} disabled={exporting || isPending}>
               <FaFileCsv/> {exporting ? 'Đang xuất…' : 'Xuất danh sách'}
             </button>
-            <button type="button" className={styles.primary} onClick={() => navigate('/bao-gia-minh-triet/tao-moi', { state: returnState })}>
+            <button type="button" className={styles.primary} onClick={() => navigate(`${company.basePath}/tao-moi`, { state: returnState })}>
               <FaPlus/> Tạo báo giá
             </button>
           </div>
@@ -348,7 +359,7 @@ export default function QuotationList() {
                 )}
                 {!isPending && table.rows.map((row) => {
                   const busy = busyAction.startsWith(`${row.id}:`);
-                  const editHref = `/bao-gia-minh-triet/${row.id}/chinh-sua`;
+                  const editHref = `${company.basePath}/${row.id}/chinh-sua`;
                   return (
                     <tr key={row.id}>
                       <td><Link to={editHref} state={returnState} className={styles.quotationNo}>{row.quotation_no}</Link></td>
@@ -381,7 +392,9 @@ export default function QuotationList() {
                             {row.can_edit ? <FaPen/> : <FaEye/>}
                           </button>
                           <button type="button" aria-label={`Sao chép ${row.quotation_no}`} title="Sao chép thành báo giá mới" onClick={() => duplicate(row)} disabled={busy}><FaCopy/></button>
-                          <button type="button" aria-label={`Xuất Excel ${row.quotation_no}`} title="Xuất Excel" onClick={() => exportExcel(row)} disabled={busy}><FaFileExcel/></button>
+                          {company.supportsExcel && (
+                            <button type="button" aria-label={`Xuất Excel ${row.quotation_no}`} title="Xuất Excel" onClick={() => exportExcel(row)} disabled={busy}><FaFileExcel/></button>
+                          )}
                           <button type="button" aria-label={`Xuất PDF ${row.quotation_no}`} title="Xuất PDF" onClick={() => exportPdf(row)} disabled={busy}>
                             {busyAction === `${row.id}:pdf` ? <FaSpinner className={styles.spin}/> : <FaFilePdf/>}
                           </button>

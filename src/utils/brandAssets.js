@@ -8,6 +8,7 @@ export function brandAsset(path, base = import.meta.env?.BASE_URL || '/') {
 // Keep the approved mapping on the canonical URLs used by this repository.
 export const BRAND_TOOL_ROUTES = [
   ['/bao-gia-minh-triet', 'quote-minh-triet'],
+  ['/bao-gia-minh-tam', 'quote-minh-triet'],
   ['/bao-gia-knm', 'quote-knm'],
   ['/link-anh-san-pham', 'image-links'],
   ['/bang-gia', 'quote-minh-triet'],

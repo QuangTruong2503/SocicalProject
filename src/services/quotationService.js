@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase.js';
+import { getQuotationCompany } from '../data/quotationCompany.js';
 
 // RPCs and policies live in supabase_quotation_v2.sql.
 const quotationSelect = '*, quotation_items(*)';
@@ -55,7 +56,7 @@ export function getQuotation(id) {
  */
 export async function listQuotations({
   search = '', status = '', from = '', to = '', mine = false,
-  sort = 'created_at', desc = true, limit = 50, offset = 0, signal,
+  sort = 'created_at', desc = true, limit = 50, offset = 0, companyCode = 'minh_triet', signal,
 } = {}) {
   const rows = await call(supabase.rpc('list_quotations', {
     p_search: search.trim() || null,
@@ -67,13 +68,14 @@ export async function listQuotations({
     p_desc: desc,
     p_limit: limit,
     p_offset: offset,
+    p_company_code: companyCode,
   }).abortSignal(signal ?? new AbortController().signal), 'Không thể tải danh sách báo giá.');
 
   return { rows: rows ?? [], totalCount: Number(rows?.[0]?.total_count) || 0 };
 }
 
-export function getQuotationStats(mine = false) {
-  return call(supabase.rpc('quotation_stats', { p_mine: mine }), 'Không thể tải thống kê báo giá.');
+export function getQuotationStats(mine = false, companyCode = 'minh_triet') {
+  return call(supabase.rpc('quotation_stats', { p_mine: mine, p_company_code: companyCode }), 'Không thể tải thống kê báo giá.');
 }
 
 /** Any status → any status (owner/admin only). Recorded in the history. */
@@ -112,8 +114,11 @@ export async function listQuotationHistory(id, limit = 30) {
 }
 
 export function normalizeQuotation(record) {
+  const company = getQuotationCompany(record?.company_code);
   return {
     ...record,
+    company_code: company.code,
+    terms: { ...company.defaultTerms, ...(record?.terms && typeof record.terms === 'object' ? record.terms : {}) },
     items: (record.quotation_items || []).sort((a, b) => a.position - b.position)
       .map((item) => ({
         ...item,

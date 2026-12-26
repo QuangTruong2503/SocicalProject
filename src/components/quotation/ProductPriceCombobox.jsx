@@ -349,7 +349,11 @@ export default function ProductPriceCombobox({
     onBlur: handleBlur,
   };
 
-  const toneClass = tone === 'knm' ? styles.toneKnm : styles.toneMinhTriet;
+  const toneClass = tone === 'knm'
+    ? styles.toneKnm
+    : tone === 'minh-tam'
+      ? styles.toneMinhTam
+      : styles.toneMinhTriet;
 
   return (
     <div className={styles.anchor} ref={anchorRef}>

@@ -4,7 +4,7 @@ import Dialog from '../../components/dialog/Dialog.jsx';
 import { getAdminQuotation } from '../../services/adminQuotationService.js';
 import { formatCurrency } from '../../utils/numberFormat.js';
 import { formatDateTime } from '../../utils/formatters.js';
-import { formatQuotationDate, quotationHref } from '../../utils/adminQuotations.js';
+import { formatQuotationDate, isStandardQuotationKind, quotationHref } from '../../utils/adminQuotations.js';
 import { QUOTATION_STATUSES } from '../../utils/quotation.js';
 import styles from './AdminQuotations.module.css';
 
@@ -44,10 +44,12 @@ export default function AdminQuotationDetail({ row, returnTo, onClose }) {
     return () => controller.abort();
   }, [row.kind, row.id, token]);
   const record = state.data?.record;
-  const items = record ? row.kind === 'standard' ? record.quotation_items ?? [] : record.quotation?.items ?? [] : [];
+  const standardKind = isStandardQuotationKind(row.kind);
+  const kindLabel = row.kind === 'minh_tam' ? 'Minh Tâm' : row.kind === 'standard' ? 'Minh Triết' : 'KNM';
+  const items = record ? standardKind ? record.quotation_items ?? [] : record.quotation?.items ?? [] : [];
   const contact = record?.contact_name ?? record?.customer_contact;
   const phone = record?.phone ?? record?.customer_phone;
-  return <Dialog title={`${row.kind === 'standard' ? 'Minh Triết' : 'KNM'} · ${row.quotation_no}`} variant="wide" onClose={onClose}>
+  return <Dialog title={`${kindLabel} · ${row.quotation_no}`} variant="wide" onClose={onClose}>
     <div className={styles.detail}>
       {state.loading ? <p role="status">Đang tải chi tiết và lịch sử…</p> : state.error ? <div className={styles.alert} role="alert"><p>{state.error}</p><button type="button" onClick={() => reload((value) => value + 1)}>Thử lại</button></div> : <>
         <div className={styles.detailHeading}><div><span>{formatQuotationDate(record.quotation_date)}</span><h4>{record.customer_name}</h4></div><strong>{formatCurrency(record.total)} ₫</strong></div>
@@ -56,7 +58,7 @@ export default function AdminQuotationDetail({ row, returnTo, onClose }) {
           <div><dt>Email</dt><dd>{record.email || record.customer_email || '—'}</dd></div><div><dt>Mã số thuế</dt><dd>{record.tax_code || record.customer_tax_code || '—'}</dd></div>
           <div><dt>Người lập</dt><dd>{record.prepared_by_name || record.created_by_name || 'Chưa có thông tin'}</dd></div>
           <div><dt>Cập nhật</dt><dd>{formatDateTime(record.updated_at)}</dd></div>
-          <div><dt>Trạng thái</dt><dd>{record.deleted_at ? 'Trong thùng rác' : row.kind === 'standard' ? QUOTATION_STATUSES[record.status] : 'Đang lưu'}</dd></div>
+          <div><dt>Trạng thái</dt><dd>{record.deleted_at ? 'Trong thùng rác' : standardKind ? QUOTATION_STATUSES[record.status] : 'Đang lưu'}</dd></div>
           <div><dt>Địa chỉ</dt><dd>{record.address || record.customer_address || '—'}</dd></div>
         </dl>
         {!record.deleted_at && <Link className={styles.button} to={quotationHref(row)} state={{ adminReturnTo: returnTo }}>Mở báo giá đầy đủ</Link>}

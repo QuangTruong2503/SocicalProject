@@ -29,12 +29,15 @@ test('Minh Triết quotation search RPCs (list_quotations, search_quotation_cust
   const management = await read('../supabase_quotation_management.sql');
   const v2 = await read('../supabase_quotation_v2.sql');
   const migration = await read('../supabase/migrations/20261219000000_quotation_v2_search_enhancements.sql');
+  const minhTamMigration = await read('../supabase/migrations/20261226000000_quotation_minh_tam.sql');
   await db.exec(management);
   await db.exec(v2);
   // Re-running both files must be safe.
   await db.exec(v2);
   await db.exec(migration);
   await db.exec(migration);
+  await db.exec(minhTamMigration);
+  await db.exec(minhTamMigration);
 
   await db.exec(`
     insert into public.quotations(id,quotation_no,quotation_date,customer_name,contact_name,phone,tax_code,total,prepared_by,prepared_by_name,status,created_at) values
@@ -64,9 +67,9 @@ test('Minh Triết quotation search RPCs (list_quotations, search_quotation_cust
     await db.query("select set_config('request.jwt.claim.sub',$1,false)", [uid]);
     await db.exec(`set role ${role}`);
   };
-  const list = async ({ search = null, sort = 'created_at', desc = true, status = null, mine = false } = {}) => (await db.query(
-    'select * from public.list_quotations($1,$2,null,null,$3,$4,$5,50,0)',
-    [search, status, mine, sort, desc],
+  const list = async ({ search = null, sort = 'created_at', desc = true, status = null, mine = false, companyCode = 'minh_triet' } = {}) => (await db.query(
+    'select * from public.list_quotations($1,$2,null,null,$3,$4,$5,50,0,$6)',
+    [search, status, mine, sort, desc, companyCode],
   )).rows;
   const numbers = (rows) => rows.map((row) => row.quotation_no);
   const customers = async (search) => (await db.query('select * from public.search_quotation_customers($1)', [search])).rows;
@@ -142,5 +145,53 @@ test('Minh Triết quotation search RPCs (list_quotations, search_quotation_cust
     assert.equal((await customers('0999999999')).length, 0);
     const columns = Object.keys((await customers('zeta'))[0]).sort();
     assert.deepEqual(columns, ['address', 'contact_name', 'email', 'id', 'name', 'phone', 'tax_code']);
+  });
+
+  await t.test('Minh Tâm numbering, isolation, shared customers and immutable company_code', async () => {
+    const save = async (payload) => (await db.query(
+      'select public.save_quotation_v2($1::jsonb, null) as result',
+      [JSON.stringify(payload)],
+    )).rows[0].result;
+
+    const basePayload = {
+      company_code: 'minh_tam',
+      quotation_date: '2026-12-26',
+      customer_name: 'Công ty Dũng Minh Long',
+      phone: '0908 456 789',
+      tax_code: '0801433485',
+      vat_mode: 'included',
+      status: 'draft',
+      items: [{ position: 1, product_name: 'Máy khoan từ DCA AJC16', quantity: 1, unit: 'Bộ', unit_price: 5210000, vat_rate: 8 }],
+    };
+
+    const mt1 = await save(basePayload);
+    const mt2 = await save({ ...basePayload, status: 'sent' });
+    const triet1 = await save({ ...basePayload, company_code: 'minh_triet' });
+
+    assert.equal(mt1.company_code, 'minh_tam');
+    assert.equal(mt1.quotation_no, 'BGMT-20261226-0001');
+    assert.equal(mt2.quotation_no, 'BGMT-20261226-0002');
+    assert.equal(triet1.company_code, 'minh_triet');
+    assert.equal(triet1.quotation_no, 'BG-20261226-0001');
+
+    // Customer created from Minh Tâm is shared with Minh Triết.
+    assert.equal(mt1.customer_id, triet1.customer_id);
+    const foundCustomer = await customers('Dũng Minh Long');
+    assert.equal(foundCustomer.length, 1);
+
+    // Updating a Minh Tâm quotation cannot flip its company_code or number.
+    const updated = await save({ ...basePayload, id: mt1.id, company_code: 'minh_triet', quotation_no: 'BG-20261226-9999' });
+    assert.equal(updated.company_code, 'minh_tam');
+    assert.equal(updated.quotation_no, 'BGMT-20261226-0001');
+
+    // Lists and stats are strictly isolated by company_code.
+    assert.deepEqual(numbers(await list({ companyCode: 'minh_tam' })), ['BGMT-20261226-0002', 'BGMT-20261226-0001']);
+    assert.ok(!numbers(await list()).includes('BGMT-20261226-0001'));
+    const mtStats = (await db.query("select public.quotation_stats(false, 'minh_tam') as result")).rows[0].result;
+    const trietStats = (await db.query("select public.quotation_stats(false, 'minh_triet') as result")).rows[0].result;
+    assert.equal(Number(mtStats.total), 2);
+    assert.equal(Number(mtStats.draft), 1);
+    assert.equal(Number(mtStats.sent), 1);
+    assert.equal(Number(trietStats.total), 4);
   });
 });
