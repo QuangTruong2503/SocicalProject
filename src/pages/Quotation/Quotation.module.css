@@ -479,8 +479,32 @@ button.collapsibleHeader { display: flex; align-items: center; justify-content: 
 
 .invoiceClosing { margin: 18px 0 26px; font-size: 11.5px; color: #404040; }
 
-.invoiceSignatureRow { position: relative; display: flex; justify-content: flex-end; text-align: center; gap: 20px; }
+.invoiceSignatureRow { position: relative; display: flex; justify-content: flex-end; align-items: stretch; text-align: center; gap: 20px; }
+.invoiceSignatureRowWithBank { justify-content: space-between; align-items: flex-start; }
+.invoiceBankCard {
+  flex: 0 1 56%;
+  text-align: left;
+  border: 1px solid #d7ecdf;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f4faf6;
+}
+.invoiceBankHeader {
+  background: #eaf6ee;
+  color: #146c3a;
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: .04em;
+  padding: 7px 12px;
+  border-bottom: 1px solid #d7ecdf;
+}
+.invoiceBankBody { padding: 9px 12px; display: grid; gap: 5px; }
+.invoiceBankRow { display: flex; gap: 8px; font-size: 10.5px; line-height: 1.4; }
+.invoiceBankRow span { color: #6b6b6b; min-width: 82px; flex-shrink: 0; }
+.invoiceBankRow b { color: #17191f; font-weight: 700; flex: 1; }
+.invoiceBankAccount { color: #146c3a !important; font-size: 11.5px; }
 .invoiceSignatureBlock { display: flex; flex-direction: column; align-items: center; min-height: 150px; flex: 0 1 calc((100% - 20px) / 2); }
+.invoiceSignatureRowWithBank .invoiceSignatureBlock { flex: 0 1 40%; }
 .invoiceSignatureBlock > b { font-size: 11.5px; font-weight: 700; text-transform: uppercase; color: #17191f; }
 .signatureLine { width: 60%; border-top: 1px solid #9ca3af; margin-top: auto; margin-bottom: 6px; }
 .signatureCaption { font-size: 10px; color: #6b6b6b; font-style: italic; }
@@ -684,3 +708,172 @@ th.money .sortButton { flex-direction: row-reverse; }
   .listFilters .dateFilter { flex: 1 1 calc(50% - 5px); min-width: 0; }
   .listFilters .dateFilter input { width: 100%; min-width: 0; }
 }
+
+/* ── Minh Tâm brand theme (orange palette matched to the approved MTA PDF) ── */
+.page[data-company="minh_tam"] .primary,
+.page[data-company="minh_tam"] .primaryLink,
+.previewToolbar[data-company="minh_tam"] .primary {
+  background: #d95f02 !important;
+  color: #fff !important;
+  border-color: #d95f02 !important;
+}
+.page[data-company="minh_tam"] .primary:hover:not(:disabled),
+.previewToolbar[data-company="minh_tam"] .primary:hover:not(:disabled) {
+  background: #b84b00 !important;
+  border-color: #b84b00 !important;
+}
+.page[data-company="minh_tam"] .primary:active:not(:disabled),
+.previewToolbar[data-company="minh_tam"] .primary:active:not(:disabled) {
+  background: #9a3e00 !important;
+  border-color: #9a3e00 !important;
+}
+.page[data-company="minh_tam"] .outlineAction:not(.danger),
+.previewToolbar[data-company="minh_tam"] .outlineAction:not(.danger) {
+  color: #b84b00 !important;
+  border-color: #d95f02 !important;
+}
+.page[data-company="minh_tam"] .outlineAction:not(.danger):hover:not(:disabled),
+.previewToolbar[data-company="minh_tam"] .outlineAction:not(.danger):hover:not(:disabled) {
+  background: rgba(217, 95, 2, .1) !important;
+}
+.page[data-company="minh_tam"] .card h2::after { background: #d95f02; }
+.page[data-company="minh_tam"] .columnTitle,
+.page[data-company="minh_tam"] .inputWithButton button,
+.page[data-company="minh_tam"] .stampPreviewBox span,
+.page[data-company="minh_tam"] .metaTotal,
+.page[data-company="minh_tam"] .cloneRow,
+.page[data-company="minh_tam"] .linkButton,
+.page[data-company="minh_tam"] .totalsCard .grand,
+.page[data-company="minh_tam"] .addRow button {
+  color: #b84b00;
+}
+.page[data-company="minh_tam"] .cloneRow { color: #b84b00 !important; }
+.page[data-company="minh_tam"] .linkButton { color: #b84b00 !important; }
+.page[data-company="minh_tam"] .inputWithButton button:hover:not(:disabled) {
+  background: rgba(217, 95, 2, .1);
+  border-color: #d95f02;
+}
+.page[data-company="minh_tam"] .formGrid input:focus,
+.page[data-company="minh_tam"] .formGrid select:focus,
+.page[data-company="minh_tam"] .formGrid textarea:focus,
+.page[data-company="minh_tam"] .formColumn input:focus,
+.page[data-company="minh_tam"] .formColumn select:focus,
+.page[data-company="minh_tam"] .formColumn textarea:focus,
+.page[data-company="minh_tam"] .terms textarea:focus,
+.page[data-company="minh_tam"] .itemsTable input:focus,
+.page[data-company="minh_tam"] .itemsTable textarea:focus,
+.page[data-company="minh_tam"] .adjustments input:focus,
+.page[data-company="minh_tam"] .adjustments select:focus {
+  border-color: #d95f02;
+  box-shadow: 0 0 0 3px rgba(217, 95, 2, .18);
+}
+.page[data-company="minh_tam"] .vatToggle,
+.page[data-company="minh_tam"] .totalsCard,
+.page[data-company="minh_tam"] .stampPreviewBox {
+  background: rgba(217, 95, 2, .06);
+}
+.page[data-company="minh_tam"] .vatToggle input[type="checkbox"],
+.page[data-company="minh_tam"] .rangeField input[type="range"] {
+  accent-color: #d95f02;
+}
+.page[data-company="minh_tam"] .totalsCard .grand { border-top-color: #d95f02; }
+.page[data-company="minh_tam"] .addRow button {
+  border-color: #f3c49b;
+  background: rgba(217, 95, 2, .06);
+}
+.page[data-company="minh_tam"] .addRow button:hover { background: rgba(217, 95, 2, .14); }
+.page[data-company="minh_tam"] .itemsTable tr.dragging td { background: rgba(217, 95, 2, .12) !important; }
+.page[data-company="minh_tam"] .itemsTable tr.rowAutoFilled td { animation: quotationRowFillOrange .95s ease-out; }
+@keyframes quotationRowFillOrange {
+  0% { background: rgba(217, 95, 2, .2); }
+  100% { background: var(--color-surface); }
+}
+.page[data-company="minh_tam"] .statTileActive {
+  border-color: #d95f02;
+  background: rgba(217, 95, 2, .06);
+  box-shadow: inset 0 0 0 1px #d95f02;
+}
+.page[data-company="minh_tam"] .statTileActive .statTileButton > span { color: #b84b00; }
+.page[data-company="minh_tam"] .statTileButton:focus-visible,
+.page[data-company="minh_tam"] .statTileChip:focus-visible { outline-color: #d95f02; }
+.page[data-company="minh_tam"] .statTileChip:hover { border-color: #d95f02; }
+.page[data-company="minh_tam"] .statTileChip[aria-pressed="true"] {
+  background: #d95f02;
+  border-color: #d95f02;
+  color: #fff;
+}
+.page[data-company="minh_tam"] .stampImageEditable { outline-color: #d95f0280; }
+@media (max-width: 768px) {
+  .page[data-company="minh_tam"] .itemsTable td.indexCell { color: #b84b00; }
+}
+
+[data-theme="dark"] .page[data-company="minh_tam"] .outlineAction:not(.danger),
+[data-theme="dark"] .previewToolbar[data-company="minh_tam"] .outlineAction:not(.danger) {
+  color: #fb923c !important;
+  border-color: #fb923c !important;
+}
+[data-theme="dark"] .page[data-company="minh_tam"] .columnTitle,
+[data-theme="dark"] .page[data-company="minh_tam"] .inputWithButton button,
+[data-theme="dark"] .page[data-company="minh_tam"] .stampPreviewBox span,
+[data-theme="dark"] .page[data-company="minh_tam"] .metaTotal,
+[data-theme="dark"] .page[data-company="minh_tam"] .totalsCard .grand,
+[data-theme="dark"] .page[data-company="minh_tam"] .addRow button {
+  color: #fb923c;
+}
+[data-theme="dark"] .page[data-company="minh_tam"] .cloneRow,
+[data-theme="dark"] .page[data-company="minh_tam"] .linkButton {
+  color: #fb923c !important;
+}
+[data-theme="dark"] .page[data-company="minh_tam"] .card h2::after { background: #fb923c; }
+[data-theme="dark"] .page[data-company="minh_tam"] .totalsCard .grand { border-top-color: #fb923c; }
+[data-theme="dark"] .page[data-company="minh_tam"] .inputWithButton button:hover:not(:disabled) { border-color: #fb923c; }
+[data-theme="dark"] .page[data-company="minh_tam"] .addRow button { border-color: rgba(251, 146, 60, .5); }
+[data-theme="dark"] .page[data-company="minh_tam"] .statTileActive {
+  border-color: #fb923c;
+  box-shadow: inset 0 0 0 1px #fb923c;
+  background: rgba(251, 146, 60, .08);
+}
+[data-theme="dark"] .page[data-company="minh_tam"] .statTileActive .statTileButton > span { color: #fb923c; }
+[data-theme="dark"] .page[data-company="minh_tam"] .statTileChip:hover { border-color: #fb923c; }
+@media (max-width: 768px) {
+  [data-theme="dark"] .page[data-company="minh_tam"] .itemsTable td.indexCell { color: #fb923c; }
+}
+
+/* Minh Tâm print/preview A4 sheet — always white paper, matched to approved PDF */
+.printSheet[data-company="minh_tam"] .invoiceHeader { border-bottom-color: #f2decc; }
+.printSheet[data-company="minh_tam"] .invoiceCompanyBlock h1 { color: #b84b00; }
+.printSheet[data-company="minh_tam"] .invoiceTagline {
+  background: #fff3e6;
+  color: #b84b00;
+  border: 1px solid #f3d4b8;
+}
+.printSheet[data-company="minh_tam"] .invoiceMetaPanel,
+.printSheet[data-company="minh_tam"] .infoCard,
+.printSheet[data-company="minh_tam"] .invoiceTableWrap,
+.printSheet[data-company="minh_tam"] .invoiceBankCard {
+  border-color: #f3d4b8;
+}
+.printSheet[data-company="minh_tam"] .invoiceMetaRow { border-bottom-color: #f2decc; }
+.printSheet[data-company="minh_tam"] .invoiceMetaRow b { color: #b84b00; }
+.printSheet[data-company="minh_tam"] .infoCardHeader,
+.printSheet[data-company="minh_tam"] .invoiceTable thead th,
+.printSheet[data-company="minh_tam"] .termBadge {
+  background: #d95f02;
+}
+.printSheet[data-company="minh_tam"] .invoiceTable tbody td { border-bottom-color: #f2e7dc; }
+.printSheet[data-company="minh_tam"] .invoiceTotalLabel,
+.printSheet[data-company="minh_tam"] .invoiceSubtotalLabel,
+.printSheet[data-company="minh_tam"] .invoiceSubtotalValue,
+.printSheet[data-company="minh_tam"] .invoiceBankCard {
+  background: #fff8f1;
+}
+.printSheet[data-company="minh_tam"] .invoiceTotalValue { background: #b84b00; }
+.printSheet[data-company="minh_tam"] .invoiceWordsRow td { border-top-color: #f2e7dc; }
+.printSheet[data-company="minh_tam"] .invoiceBankHeader {
+  background: #fff3e6;
+  color: #b84b00;
+  border-bottom-color: #f3d4b8;
+}
+.printSheet[data-company="minh_tam"] .invoiceBankAccount { color: #b84b00 !important; }
+.printSheet[data-company="minh_tam"] .invoiceFooterContacts { background: #c85602; }
+.printSheet[data-company="minh_tam"] .invoiceFooterTagline { background: #7c3200; color: #ffe0c2; }

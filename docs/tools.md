@@ -6,6 +6,9 @@ Danh sách công cụ tại `/tools`, theo giao diện `genesis-DESIGN.md`.
 - Watermark: `/tools/watermark`, cần đăng nhập.
 - Watermark tự động: `/tools/watermark/auto`, cần đăng nhập và gói Pro/Enterprise hoặc quyền admin.
 - Chuyển đổi file: `/tools/chuyen-doi-file`, dùng trực tiếp không cần đăng nhập.
+- Múa: `/tools/mua`, dùng trực tiếp không cần đăng nhập.
+
+`/mua` chuyển hướng sang `/tools/mua` bằng `ToolRedirect`, thay thế mục lịch sử hiện tại và giữ query, fragment, location state. Chạy `npm run test:mua` để kiểm tra mô phỏng và các điều khiển.
 
 `/watermark` và `/watermark/auto` chuyển hướng sang URL mới, thay thế mục lịch sử hiện tại và giữ query, fragment, location state. Các liên kết trong ứng dụng và đường dẫn quay lại sau đăng nhập dùng URL mới.
 

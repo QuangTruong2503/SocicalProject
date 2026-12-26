@@ -5,6 +5,7 @@
  */
 import { IMAGE_NAME_LIMITS, slugifyFileName } from '../../supabase/functions/suggest-image-names/imageNaming.js';
 import { DEFAULT_OPTIONS, mergeWatermarkOptions } from './watermarkOptions.js';
+import { getOutputExtension, normalizeOutputSize } from './watermarkRender.js';
 import { outputBaseName, productSlug } from './watermarkAutoNaming.js';
 import { getOutputFolderName } from './watermarkAutoFolderNames.js';
 
@@ -79,7 +80,7 @@ export function validateStoreDraft(draft, existingStores = [], editingId = null)
   const name = String(draft?.name ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const folderCode = String(draft?.folderCode ?? '').normalize('NFC').trim();
   const color = HEX_COLOR.test(String(draft?.color ?? '')) ? String(draft.color).toUpperCase() : '#2563EB';
-  const outputSize = draft?.outputSize === 'original' ? 'original' : '800x600';
+  const outputSize = normalizeOutputSize(draft?.outputSize);
   const namingMode = draft?.namingMode === 'ai_fresh' ? 'ai_fresh' : 'reuse';
   const namePrefix = normalizeStoreAffix(draft?.namePrefix ?? '');
   const nameSuffix = normalizeStoreAffix(draft?.nameSuffix ?? '');
@@ -153,7 +154,7 @@ export function normalizeStoreRow(row, resolveLogoUrl = null) {
     logoName: row.logo_name ?? row.logoName ?? null,
     logoUrl: row.logoUrl ?? (logoPath && resolveLogoUrl ? resolveLogoUrl(logoPath) : null),
     watermarkOptions: extractStoreRenderOptions(row.watermark_options ?? row.watermarkOptions),
-    outputSize: (row.output_size ?? row.outputSize) === 'original' ? 'original' : '800x600',
+    outputSize: normalizeOutputSize(row.output_size ?? row.outputSize),
     namingMode: (row.naming_mode ?? row.namingMode) === 'ai_fresh' ? 'ai_fresh' : 'reuse',
     namePrefix: normalizeStoreAffix(row.name_prefix ?? row.namePrefix ?? ''),
     nameSuffix: normalizeStoreAffix(row.name_suffix ?? row.nameSuffix ?? ''),
@@ -224,7 +225,8 @@ export function composeStoreFileBaseName({ suggestedName, productName, position,
 /** Preview example filename for a store's naming settings. */
 export function previewStoreFileName(store, sampleProduct = 'Máy khoan Bosch GSB 13 RE', sampleDescriptor = 'goc-nhin-mat-truoc') {
   const suggested = `${productSlug(sampleProduct)}-${sampleDescriptor}`;
-  return `${composeStoreFileBaseName({ suggestedName: suggested, productName: sampleProduct, position: 1, store })}.jpg`;
+  const ext = getOutputExtension(store?.outputSize);
+  return `${composeStoreFileBaseName({ suggestedName: suggested, productName: sampleProduct, position: 1, store })}.${ext}`;
 }
 
 /**
@@ -357,7 +359,7 @@ export function getUsedNamesForSource(indexData, productFolderName, fingerprint,
     const productRecord = storeRecord?.products?.[pKey];
     const fileRecord = productRecord?.files?.[fingerprint];
     if (fileRecord?.outputName) {
-      used.push(fileRecord.outputName.replace(/\.jpg$/i, ''));
+      used.push(fileRecord.outputName.replace(/\.(?:jpg|webp)$/i, ''));
     }
   }
   return used;

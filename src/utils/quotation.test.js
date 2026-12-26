@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
+import { getQuotationCompany } from '../data/quotationCompany.js';
 import {
   buildSummaryRows, calculateQuotation, convertItemsForVatMode, DEFAULT_TERMS, duplicateItem, editableSnapshot,
-  formatQuotationZaloText, parseFlexibleNumber, quotationListReturnPath, quotationPayload,
+  emptyQuotation, formatQuotationZaloText, parseFlexibleNumber, quotationListReturnPath, quotationPayload,
 } from './quotation.js';
 import {
   currentMonthRange, nextQuotationListParams, readQuotationListParams, sortParams,
@@ -291,4 +292,42 @@ test('the editor returns only to the Minh Triết list (with its filters)', () =
   assert.equal(quotationListReturnPath('/bao-gia-knm'), '/bao-gia-minh-triet');
   assert.equal(quotationListReturnPath('/bao-gia-minh-triet/x/chinh-sua'), '/bao-gia-minh-triet');
   assert.equal(quotationListReturnPath(undefined, '/x'), '/x');
+});
+
+test('Minh Tâm company config, defaults, payload, Zalo text and return path', () => {
+  const mt = getQuotationCompany('minh_tam');
+  assert.equal(mt.code, 'minh_tam');
+  assert.equal(mt.numberPrefix, 'BGMT');
+  assert.equal(mt.basePath, '/bao-gia-minh-tam');
+  assert.equal(mt.supportsExcel, false);
+  assert.equal(mt.bank.accountNo, '153339');
+  assert.equal(mt.logo, '/templates/minh-tam-logo.png');
+
+  const draft = emptyQuotation({ full_name: 'Phong' }, { email: 'a@b.vn' }, 'minh_tam');
+  assert.equal(draft.company_code, 'minh_tam');
+  assert.match(draft.terms.validity, /7 ngày/);
+
+  const payload = quotationPayload(draft, 'draft');
+  assert.equal(payload.company_code, 'minh_tam');
+  assert.equal(payload.company_name, mt.name);
+
+  const data = quotation({
+    company_code: 'minh_tam',
+    quotation_no: 'BGMT-20261226-0001',
+    terms: mt.defaultTerms,
+  });
+  const zalo = formatQuotationZaloText(data, calculateQuotation(data));
+  assert.ok(zalo.includes(mt.name));
+  assert.ok(zalo.includes('BGMT-20261226-0001'));
+  assert.ok(zalo.includes('153339'));
+  assert.doesNotMatch(zalo, /Ghi chú nội bộ/);
+
+  assert.equal(
+    quotationListReturnPath('/bao-gia-minh-tam?status=sent&page=2', '/bao-gia-minh-tam', '/bao-gia-minh-tam'),
+    '/bao-gia-minh-tam?status=sent&page=2',
+  );
+  assert.equal(
+    quotationListReturnPath('/bao-gia-minh-triet', '/bao-gia-minh-tam', '/bao-gia-minh-tam'),
+    '/bao-gia-minh-tam',
+  );
 });

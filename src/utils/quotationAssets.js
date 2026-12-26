@@ -6,6 +6,10 @@ const STAMP_POSITION_KEY = 'stamp-position';
 
 export const DEFAULT_STAMP_POSITION = { x: 78, y: 60, scale: 1 };
 
+function keyFor(baseKey, companyCode = 'minh_triet') {
+  return companyCode === 'minh_tam' ? `${baseKey}:minh_tam` : baseKey;
+}
+
 function openDb() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -50,14 +54,14 @@ async function deleteRecord(key) {
   });
 }
 
-export async function saveStampAsset(file) {
+export async function saveStampAsset(file, companyCode = 'minh_triet') {
   const buffer = await file.arrayBuffer();
-  await putRecord({ key: STAMP_KEY, data: buffer, type: file.type, name: file.name });
+  await putRecord({ key: keyFor(STAMP_KEY, companyCode), data: buffer, type: file.type, name: file.name });
 }
 
-export async function loadStampAsset() {
+export async function loadStampAsset(companyCode = 'minh_triet') {
   try {
-    const record = await getRecord(STAMP_KEY);
+    const record = await getRecord(keyFor(STAMP_KEY, companyCode));
     if (!record || !record.data) return null;
     const blob = new Blob([record.data], { type: record.type });
     return { url: URL.createObjectURL(blob), name: record.name };
@@ -66,21 +70,21 @@ export async function loadStampAsset() {
   }
 }
 
-export function clearStampAsset() {
-  return deleteRecord(STAMP_KEY);
+export function clearStampAsset(companyCode = 'minh_triet') {
+  return deleteRecord(keyFor(STAMP_KEY, companyCode));
 }
 
-export async function saveStampPosition(position) {
+export async function saveStampPosition(position, companyCode = 'minh_triet') {
   try {
-    await putRecord({ key: STAMP_POSITION_KEY, value: position });
+    await putRecord({ key: keyFor(STAMP_POSITION_KEY, companyCode), value: position });
   } catch {
     /* IndexedDB unavailable, ignore */
   }
 }
 
-export async function loadStampPosition() {
+export async function loadStampPosition(companyCode = 'minh_triet') {
   try {
-    const record = await getRecord(STAMP_POSITION_KEY);
+    const record = await getRecord(keyFor(STAMP_POSITION_KEY, companyCode));
     return record?.value || null;
   } catch {
     return null;

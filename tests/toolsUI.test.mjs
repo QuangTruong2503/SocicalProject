@@ -67,8 +67,12 @@ test('directory links to Clear Video, searches and resets empty results', async 
   assert(document.querySelector('a[href="/tools/clear-video"]'));
   assert(document.querySelector('a[href="/tools/watermark"]'));
   assert(document.querySelector('a[href="/tools/chuyen-doi-file"]'));
-  assert.equal(document.querySelectorAll('a[aria-label^="Mở "]').length, 3);
+  assert(document.querySelector('a[href="/tools/mua"]'));
+  assert.equal(document.querySelectorAll('a[aria-label^="Mở "]').length, 4);
   const input = document.querySelector('input[type="search"]');
+  await type(input, 'mua');
+  assert.equal(document.querySelectorAll('a[aria-label^="Mở "]').length, 1);
+  assert.doesNotMatch(document.querySelector('a[href="/tools/mua"]').textContent, /Cần đăng nhập/);
   await type(input, 'không tồn tại');
   assert.match(document.body.textContent, /Chưa tìm thấy công cụ/);
   assert.equal(document.querySelector('a[href="/tools/clear-video"]'), null);

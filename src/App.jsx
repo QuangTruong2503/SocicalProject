@@ -40,6 +40,7 @@ const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'));
 const FileConvertPage = lazy(() => import('./pages/FileConvert/FileConvertPage.jsx'));
 const ToolsPage = lazy(() => import('./pages/Tools/ToolsPage.jsx'));
 const ClearVideoPage = lazy(() => import('./pages/Tools/ClearVideoPage.jsx'));
+const MuaPage = lazy(() => import('./pages/Mua/MuaPage.jsx'));
 
 function ToolCard({ icon, title, description, link }) {
   return (
@@ -65,6 +66,12 @@ function HomePage() {
       title: 'Báo giá Minh Triết',
       description: 'Tạo, lưu và in báo giá A4.',
       link: '/bao-gia-minh-triet',
+    },
+    {
+      icon: <ZepLaoRouteIcon to="/bao-gia-minh-tam" />,
+      title: 'Báo giá Minh Tâm',
+      description: 'Tạo, lưu, xem trước và xuất PDF A4.',
+      link: '/bao-gia-minh-tam',
     },
     {
       icon: <ZepLaoRouteIcon to="/bao-gia-knm" />,
@@ -249,6 +256,8 @@ export default function App() {
             <Route path="/" element={<HomePage />} />
             <Route path="/tools" element={<ToolsPage />} />
             <Route path="/tools/clear-video" element={<ClearVideoPage />} />
+            <Route path="/tools/mua" element={<MuaPage />} />
+            <Route path="/mua" element={<ToolRedirect to="/tools/mua" />} />
             <Route path="/watermark" element={<ToolRedirect to="/tools/watermark" />} />
             <Route path="/watermark/auto" element={<ToolRedirect to="/tools/watermark/auto" />} />
             <Route path="/tools/chuyen-doi-file" element={<FileConvertPage />} />
@@ -273,9 +282,12 @@ export default function App() {
               <Route path="notifications" element={<AdminNotificationsPage />} />
               <Route path="bang-gia" element={<AdminPriceListPage />} />
             </Route>
-            <Route path="/bao-gia-minh-triet" element={<ProtectedRoute title="Quản lý báo giá cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Lưu và chỉnh sửa báo giá', 'Xuất Excel, PDF và in A4']} loginLabel="Đăng nhập để quản lý báo giá"><QuotationList /></ProtectedRoute>} />
+            <Route path="/bao-gia-minh-triet" element={<ProtectedRoute title="Quản lý báo giá cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Lưu và chỉnh sửa báo giá', 'Xuất Excel, PDF và in A4']} loginLabel="Đăng nhập để tạo báo giá"><QuotationList /></ProtectedRoute>} />
             <Route path="/bao-gia-minh-triet/tao-moi" element={<ProtectedRoute title="Tạo báo giá cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Tạo báo giá theo mẫu công ty']} loginLabel="Đăng nhập để tạo báo giá"><Quotation /></ProtectedRoute>} />
             <Route path="/bao-gia-minh-triet/:id/chinh-sua" element={<ProtectedRoute title="Chỉnh sửa báo giá cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Chỉnh sửa báo giá đã lưu']} loginLabel="Đăng nhập để chỉnh sửa"><Quotation /></ProtectedRoute>} />
+            <Route path="/bao-gia-minh-tam" element={<ProtectedRoute title="Quản lý báo giá Minh Tâm cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Lưu và chỉnh sửa báo giá Minh Tâm', 'Xuất PDF và in A4']} loginLabel="Đăng nhập để quản lý báo giá"><QuotationList companyCode="minh_tam" /></ProtectedRoute>} />
+            <Route path="/bao-gia-minh-tam/tao-moi" element={<ProtectedRoute title="Tạo báo giá Minh Tâm cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Tạo báo giá theo mẫu Minh Tâm']} loginLabel="Đăng nhập để tạo báo giá"><Quotation companyCode="minh_tam" /></ProtectedRoute>} />
+            <Route path="/bao-gia-minh-tam/:id/chinh-sua" element={<ProtectedRoute title="Chỉnh sửa báo giá Minh Tâm cần đăng nhập." description="Khu vực dành cho nhân viên và quản trị viên." details={['Chỉnh sửa báo giá Minh Tâm đã lưu']} loginLabel="Đăng nhập để chỉnh sửa"><Quotation companyCode="minh_tam" /></ProtectedRoute>} />
             <Route
               path="/auth"
               element={(

@@ -30,6 +30,7 @@ import { exportQuotationToPdf } from '../../utils/quotationPdf.js';
 import {
   getQuotation, listQuotationHistory, normalizeQuotation, saveQuotation, setQuotationStatus,
 } from '../../services/quotationService.js';
+import { getQuotationCompany } from '../../data/quotationCompany.js';
 import { formatCurrency } from '../../utils/numberFormat.js';
 import { adminQuotationReturnPath } from '../../utils/adminQuotations.js';
 import { formatDateTime, formatRelative } from '../../utils/formatters.js';
@@ -112,12 +113,16 @@ function formatHistoryValue(field, value) {
   return String(value);
 }
 
-export default function Quotation() {
+export default function Quotation({ companyCode = 'minh_triet' }) {
+  const company = getQuotationCompany(companyCode);
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
-  // Back to where the user came from: the admin list, or the Minh Triết list with its filters.
-  const listPath = adminQuotationReturnPath(location.state?.adminReturnTo, quotationListReturnPath(location.state?.listReturnTo));
+  // Back to where the user came from: the admin list, or this company's list with its filters.
+  const listPath = adminQuotationReturnPath(
+    location.state?.adminReturnTo,
+    quotationListReturnPath(location.state?.listReturnTo, company.basePath, company.basePath),
+  );
   const returnState = { adminReturnTo: listPath, listReturnTo: listPath };
   const navigate = useNavigate();
   const { user, profile } = useAuth();
@@ -129,7 +134,9 @@ export default function Quotation() {
   const importInputRef = useRef(null);
   const saveShortcutRef = useRef(null);
   const identityRef = useRef({ user, profile });
-  const backupKey = `quotation:backup:${user?.id || 'anonymous'}:${id || 'new'}`;
+  const backupKey = company.code === 'minh_triet'
+    ? `quotation:backup:${user?.id || 'anonymous'}:${id || 'new'}`
+    : `quotation:${company.code}:backup:${user?.id || 'anonymous'}:${id || 'new'}`;
 
   // "Sao chép" passes the source in router state. The router reuses this component between
   // routes, so remember the request per history entry; once saved (URL has an id) it is ignored.
@@ -137,7 +144,7 @@ export default function Quotation() {
   const [copyRequest, setCopyRequest] = useState(() => (incomingCopy ? { key: location.key, source: incomingCopy } : null));
   if (incomingCopy && copyRequest?.key !== location.key) setCopyRequest({ key: location.key, source: incomingCopy });
   const copySource = id ? null : copyRequest?.source ?? null;
-  const [data, setData] = useState(() => emptyQuotation(profile, user));
+  const [data, setData] = useState(() => emptyQuotation(profile, user, company.code));
   const [meta, setMeta] = useState({ updatedAt: null, preparedBy: null });
   const [savedSnapshot, setSavedSnapshot] = useState(null);
   const [reloadToken, setReloadToken] = useState(0);
@@ -180,7 +187,10 @@ export default function Quotation() {
   const summary = useMemo(() => calculateQuotation(data), [data]);
   const hasItemContent = data.items.length > 1 || data.items.some(hasItemText);
 
-  const print = useReactToPrint({ contentRef: printRef, documentTitle: `Bao-gia-${data.quotation_no || 'moi'}` });
+  const print = useReactToPrint({
+    contentRef: printRef,
+    documentTitle: `Bao-gia-${data.quotation_no || (company.code === 'minh_tam' ? 'minh-tam' : 'moi')}`,
+  });
   const patch = (name, value) => setData((current) => ({ ...current, [name]: value }));
   const patchItem = (index, name, value) => setData((current) => ({
     ...current, items: current.items.map((item, itemIndex) => (itemIndex === index ? { ...item, [name]: value } : item)),
@@ -210,17 +220,23 @@ export default function Quotation() {
 
       try {
         if (copySource) {
-          const copy = copyQuotationForNew(copySource, currentProfile, currentUser);
+          const copy = copyQuotationForNew(copySource, currentProfile, currentUser, company.code);
           if (!active) return;
           setData(copy);
           setMeta({ updatedAt: null, preparedBy: currentUser?.id ?? null });
           // A copy is unsaved work until the user saves it.
-          setSavedSnapshot(editableSnapshot(emptyQuotation(currentProfile, currentUser)));
+          setSavedSnapshot(editableSnapshot(emptyQuotation(currentProfile, currentUser, company.code)));
           return;
         }
 
-        const server = id ? normalizeQuotation(await getQuotation(id)) : emptyQuotation(currentProfile, currentUser);
+        const server = id ? normalizeQuotation(await getQuotation(id)) : emptyQuotation(currentProfile, currentUser, company.code);
         if (!active) return;
+        // Redirect if a quotation from the other company is opened on this route.
+        if (id && server.company_code && server.company_code !== company.code) {
+          const ownerCompany = getQuotationCompany(server.company_code);
+          navigate(`${ownerCompany.basePath}/${server.id}/chinh-sua${location.search}`, { replace: true, state: location.state });
+          return;
+        }
         setData(server);
         setMeta({ updatedAt: server.updated_at ?? null, preparedBy: server.prepared_by ?? currentUser?.id ?? null });
         setSavedSnapshot(editableSnapshot(server));
@@ -240,7 +256,7 @@ export default function Quotation() {
 
     load();
     return () => { active = false; };
-  }, [id, backupKey, reloadToken, copySource]);
+  }, [id, backupKey, reloadToken, copySource, company.code, navigate, location.search, location.state]);
 
   // Profile can arrive after the page: fill "Người lập" only if still empty.
   useEffect(() => {
@@ -274,9 +290,13 @@ export default function Quotation() {
   }, [dirty]);
 
   useEffect(() => {
-    loadStampAsset().then((asset) => { if (asset) setStamp(asset); });
-    loadStampPosition().then((position) => { if (position) setStampPosition(position); });
-  }, []);
+    setStamp(null);
+    setStampPosition(DEFAULT_STAMP_POSITION);
+    let active = true;
+    loadStampAsset(company.code).then((asset) => { if (active && asset) setStamp(asset); });
+    loadStampPosition(company.code).then((position) => { if (active && position) setStampPosition(position); });
+    return () => { active = false; };
+  }, [company.code]);
 
   useMenuDismiss(exportMenuOpen, exportMenuRef, closeExportMenu);
   useMenuDismiss(excelMenuOpen, excelMenuRef, closeExcelMenu);
@@ -316,10 +336,11 @@ export default function Quotation() {
     setBusy('save');
 
     try {
-      const result = await saveQuotation(quotationPayload(data, data.status), overwrite ? null : meta.updatedAt);
+      const result = await saveQuotation(quotationPayload(data, data.status, company.code), overwrite ? null : meta.updatedAt);
       const saved = {
         ...data,
         id: result.id,
+        company_code: result.company_code || company.code,
         quotation_no: result.quotation_no,
         quotation_date: result.quotation_date,
         customer_id: result.customer_id || data.customer_id,
@@ -330,7 +351,7 @@ export default function Quotation() {
 
       if (!id) {
         toast.success(`Đã lưu và cấp số ${result.quotation_no}.`);
-        navigate(`/bao-gia-minh-triet/${result.id}/chinh-sua${afterSave ? `?${afterSave}=1` : ''}`, { replace: true, state: returnState });
+        navigate(`${company.basePath}/${result.id}/chinh-sua${afterSave ? `?${afterSave}=1` : ''}`, { replace: true, state: returnState });
         return saved;
       }
 
@@ -379,9 +400,9 @@ export default function Quotation() {
     setBusy(kind);
     try {
       if (kind === 'pdf') {
-        await exportQuotationToPdf(source, sourceSummary, stamp, stampPositionRef.current);
+        await exportQuotationToPdf(source, sourceSummary, stamp, stampPositionRef.current, company.code);
         toast.success('Đã tạo PDF và tải xuống.');
-      } else {
+      } else if (company.supportsExcel) {
         await exportQuotationToExcel(source, sourceSummary);
         toast.success('Đã xuất Excel theo mẫu công ty.');
       }
@@ -390,7 +411,7 @@ export default function Quotation() {
     } finally {
       setBusy('');
     }
-  }, [data, print, stamp]);
+  }, [data, print, stamp, company.code, company.supportsExcel]);
 
   useEffect(() => {
     saveShortcutRef.current = () => {
@@ -400,7 +421,7 @@ export default function Quotation() {
 
   const handleCopyZaloText = async () => {
     setExportMenuOpen(false);
-    const ok = await copyQuotationText(formatQuotationZaloText(data, summary));
+    const ok = await copyQuotationText(formatQuotationZaloText(data, summary, company.code));
     if (ok) toast.success('Đã chép tóm tắt báo giá — dán vào Zalo để gửi khách.');
     else toast.error('Không thể sao chép. Hãy thử lại hoặc dùng trình duyệt khác.');
   };
@@ -416,7 +437,7 @@ export default function Quotation() {
   };
 
   // ?pdf=1 / ?excel=1 / ?print=1 (from the list, or right after a first save): export the server copy once.
-  const autoExport = EXPORT_PARAMS.find((kind) => searchParams.get(kind) === '1');
+  const autoExport = EXPORT_PARAMS.find((kind) => (kind !== 'excel' || company.supportsExcel) && searchParams.get(kind) === '1');
   useEffect(() => {
     if (!ready || !autoExport || !data.quotation_no) return;
     setSearchParams({}, { replace: true });
@@ -425,7 +446,7 @@ export default function Quotation() {
   }, [autoExport, data.quotation_no, ready, runExport, setSearchParams]);
 
   const handleDuplicate = () => {
-    navigate('/bao-gia-minh-triet/tao-moi', { state: { copyOf: data, ...returnState } });
+    navigate(`${company.basePath}/tao-moi`, { state: { copyOf: data, ...returnState } });
     toast.info('Đã tạo bản sao chưa lưu. Số báo giá sẽ được cấp khi lưu.');
   };
 
@@ -627,8 +648,8 @@ export default function Quotation() {
     if (!file) return;
     setBusy('stamp');
     try {
-      await saveStampAsset(file);
-      setStamp(await loadStampAsset());
+      await saveStampAsset(file, company.code);
+      setStamp(await loadStampAsset(company.code));
       toast.success('Đã lưu dấu mộc vào trình duyệt này.');
     } catch (error) {
       toast.error(error.message || 'Không thể lưu dấu mộc.');
@@ -639,7 +660,7 @@ export default function Quotation() {
 
   const handleStampClear = async () => {
     try {
-      await clearStampAsset();
+      await clearStampAsset(company.code);
       setStamp(null);
     } catch (error) {
       toast.error(error.message || 'Không thể xóa dấu mộc.');
@@ -730,12 +751,12 @@ export default function Quotation() {
 
   return (
     <>
-      <Helmet><title>{`${isNew ? 'Tạo báo giá' : data.quotation_no || 'Báo giá'} · Minh Triết`}</title></Helmet>
-      <div className={styles.page} aria-busy={!ready}>
+      <Helmet><title>{`${isNew ? 'Tạo báo giá' : data.quotation_no || 'Báo giá'} · ${company.shortName}`}</title></Helmet>
+      <div className={styles.page} data-company={company.code} aria-busy={!ready}>
         <header className={styles.pageHeader}>
           <div>
-            <span>QUẢN LÝ BÁO GIÁ</span>
-            <h1>{isNew ? 'TẠO BÁO GIÁ' : readOnly ? 'XEM BÁO GIÁ' : 'CHỈNH SỬA BÁO GIÁ'}</h1>
+            <span>{company.code === 'minh_tam' ? 'QUẢN LÝ BÁO GIÁ MINH TÂM' : 'QUẢN LÝ BÁO GIÁ'}</span>
+            <h1>{isNew ? `TẠO BÁO GIÁ${company.code === 'minh_tam' ? ' MINH TÂM' : ''}` : readOnly ? 'XEM BÁO GIÁ' : 'CHỈNH SỬA BÁO GIÁ'}</h1>
             <p className={styles.metaLine}>
               <b>{data.quotation_no || 'Chưa có số · cấp khi lưu'}</b>
               <span aria-hidden="true">·</span>
@@ -761,7 +782,9 @@ export default function Quotation() {
               {exportMenuOpen && (
                 <div className={styles.exportMenuList} id="quotation-export-menu" role="menu">
                   <button type="button" role="menuitem" onClick={() => requestExport('pdf')}><FaFilePdf/> {busy === 'pdf' ? 'Đang tạo PDF…' : 'Xuất PDF'}</button>
-                  <button type="button" role="menuitem" onClick={() => requestExport('excel')}><FaFileExcel/> {busy === 'excel' ? 'Đang xuất…' : 'Xuất Excel'}</button>
+                  {company.supportsExcel && (
+                    <button type="button" role="menuitem" onClick={() => requestExport('excel')}><FaFileExcel/> {busy === 'excel' ? 'Đang xuất…' : 'Xuất Excel'}</button>
+                  )}
                   <button type="button" role="menuitem" onClick={() => requestExport('print')}><FaPrint/> In</button>
                   <button type="button" role="menuitem" onClick={handleCopyZaloText}><FaCommentDots/> Chép tóm tắt Zalo</button>
                 </div>
@@ -966,7 +989,7 @@ export default function Quotation() {
                   <td className={styles.productCell} data-label="Tên sản phẩm">
                     <div className={productStyles.productEditor} data-item-name-index={index} onPaste={(event) => handleItemPaste(event, index)}>
                       <ProductPriceCombobox
-                        tone="minh-triet"
+                        tone={company.themeKey}
                         ariaLabel={`Tên sản phẩm ${index + 1}`}
                         placeholder="Tên sản phẩm (gõ để tìm từ bảng giá)"
                         value={item.product_name || ''}
@@ -1086,7 +1109,7 @@ export default function Quotation() {
                     onChange={(event) => {
                       const next = { ...stampPositionRef.current, scale: Number(event.target.value) };
                       setStampPosition(next);
-                      saveStampPosition(next).catch(() => {});
+                      saveStampPosition(next, company.code).catch(() => {});
                     }}
                   />
                 </label>
@@ -1144,11 +1167,11 @@ export default function Quotation() {
         )}
       </div>
 
-      <PrintInvoice ref={printRef} quotation={data} summary={summary} stamp={stamp} stampPosition={stampPosition}/>
+      <PrintInvoice ref={printRef} quotation={data} summary={summary} companyCode={company.code} stamp={stamp} stampPosition={stampPosition}/>
 
       {preview && (
         <Dialog title={`Xem trước ${data.quotation_no || 'báo giá'}`} onClose={() => setPreview(false)} variant="wide">
-          <div className={styles.previewToolbar}>
+          <div className={styles.previewToolbar} data-company={company.code}>
             <button type="button" className={styles.primary} onClick={handleCopyPreviewImage} disabled={busy === 'copy-image'}>
               <FaCopy/> {busy === 'copy-image' ? 'Đang sao chép…' : 'Sao chép hình'}
             </button>
@@ -1161,12 +1184,13 @@ export default function Quotation() {
             ref={previewRef}
             quotation={data}
             summary={summary}
+            companyCode={company.code}
             preview
             stamp={stamp}
             stampPosition={stampPosition}
             stampEditable={!!stamp?.url}
             onStampDrag={(position) => setStampPosition({ ...stampPositionRef.current, ...position })}
-            onStampDragEnd={() => saveStampPosition(stampPositionRef.current).catch(() => {})}
+            onStampDragEnd={() => saveStampPosition(stampPositionRef.current, company.code).catch(() => {})}
           />
         </Dialog>
       )}
@@ -1230,7 +1254,7 @@ export default function Quotation() {
           danger
           onConfirm={() => {
             removeBackup(backupKey);
-            setData(emptyQuotation(profile, user));
+            setData(emptyQuotation(profile, user, company.code));
             setVatPrompt(null);
             setErrors({});
             setTaxLookupState('idle');

@@ -23,6 +23,7 @@ import {
 } from '../hooks/useIndexedDB.js';
 import { createWatermarkEngine } from '../utils/watermarkEngine.js';
 import { DEFAULT_OPTIONS, mergeWatermarkOptions } from '../utils/watermarkOptions.js';
+import { OUTPUT_SIZE_PRESETS, getOutputSizePreset, normalizeOutputSize } from '../utils/watermarkRender.js';
 import {
   DEFAULT_IMAGE_NAME_MODEL,
   DEFAULT_IMAGE_NAME_PROMPT,
@@ -63,10 +64,6 @@ import '../styles/WatermarkAuto.css';
 const SOURCE_PAGE = 'watermark/auto';
 const OUTPUT_SIZE_KEY = 'watermark_auto_output_size';
 const SELECTED_STORES_KEY = 'watermark_auto_selected_stores';
-const OUTPUT_SIZES = [
-  { id: '800x600', label: '800 × 600 px' },
-  { id: 'original', label: 'Kích thước gốc' },
-];
 const AI_PAUSE_CODES_WITH_ACCESS_CHECK = new Set([AI_NAMING_ERRORS.accessDenied, AI_NAMING_ERRORS.modelDenied, AI_NAMING_ERRORS.accessCheckFailed]);
 
 const SUPPORT_MESSAGES = {
@@ -88,7 +85,7 @@ const START_ERRORS = {
 function loadOutputSize() {
   try {
     const saved = localStorage.getItem(OUTPUT_SIZE_KEY);
-    if (OUTPUT_SIZES.some((size) => size.id === saved)) return saved;
+    if (saved) return normalizeOutputSize(saved);
   } catch {
     // Default below.
   }
@@ -471,13 +468,14 @@ export default function WatermarkAuto() {
           rows: importedRows,
           products,
           stores: useStoreMode ? selectedStores : [],
+          outputSize,
         }),
         sourceLabel: importedSourceLabel,
       };
     } catch {
       return null;
     }
-  }, [importedRows, importedSourceLabel, products, useStoreMode, selectedStores]);
+  }, [importedRows, importedSourceLabel, products, useStoreMode, selectedStores, outputSize]);
 
   const storesMissingLogo = useStoreMode ? selectedStores.filter((store) => !store.logoUrl && !store.logoPath) : [];
   const storesMissingRoot = useStoreMode
@@ -747,6 +745,7 @@ export default function WatermarkAuto() {
         rows,
         products,
         stores: useStoreMode ? selectedStores : [],
+        outputSize,
       });
       setImportedRows(rows);
       setImportedSourceLabel(sourceLabel);
@@ -981,9 +980,9 @@ export default function WatermarkAuto() {
                     <label className="wma-field">
                       <span className="wm-section-label">Kích thước ảnh xuất</span>
                       <select className="wm-input" value={outputSize} onChange={(event) => setOutputSize(event.target.value)}>
-                        {OUTPUT_SIZES.map((size) => <option key={size.id} value={size.id}>{size.label}</option>)}
+                        {OUTPUT_SIZE_PRESETS.map((size) => <option key={size.id} value={size.id}>{size.label}</option>)}
                       </select>
-                      <small className="wm-muted-text">Ảnh xuất dạng JPG. 800 × 600 giữ tỷ lệ và thêm nền trắng khi cần.</small>
+                      <small className="wm-muted-text">{getOutputSizePreset(outputSize).hint}</small>
                     </label>
                   )}
 

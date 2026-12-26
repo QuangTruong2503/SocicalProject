@@ -15,7 +15,7 @@ const server = await createServer({
       resolveId(source) { if (source.endsWith('/lib/supabase.js')) return fixture; },
       configureServer(instance) {
         instance.middlewares.use((req, res, next) => {
-          if (req.headers.accept?.includes('text/html') && /^\/bao-gia-minh-triet(\/|\?|$)/.test(req.url || '')) {
+          if (req.headers.accept?.includes('text/html') && /^\/bao-gia-minh-(triet|tam)(\/|\?|$)/.test(req.url || '')) {
             req.url = '/tests/preview/quotation.html';
           }
           next();
@@ -28,4 +28,4 @@ const server = await createServer({
 });
 await server.listen();
 server.printUrls();
-console.log('Preview: http://127.0.0.1:5181/bao-gia-minh-triet · /bao-gia-minh-triet/tao-moi (thêm ?role=admin để xem như quản trị)');
+console.log('Preview: http://127.0.0.1:5181/bao-gia-minh-triet · /bao-gia-minh-tam · /bao-gia-minh-tam/tao-moi (thêm ?role=admin để xem như quản trị)');

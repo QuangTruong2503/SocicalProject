@@ -7,6 +7,7 @@ const ADMIN = '11111111-1111-4111-8111-111111111111';
 const STAFF = '22222222-2222-4222-8222-222222222222';
 const OTHER = '33333333-3333-4333-8333-333333333333';
 const migration = await readFile(new URL('../supabase/migrations/20261015044005_admin_quotations_management.sql',import.meta.url),'utf8');
+const minhTamMigration = await readFile(new URL('../supabase/migrations/20261226000000_quotation_minh_tam.sql',import.meta.url),'utf8');
 
 test('admin quotation SQL integrates with existing schemas and RPCs', async (t) => {
   const db = new PGlite(); t.after(() => db.close());
@@ -29,11 +30,13 @@ test('admin quotation SQL integrates with existing schemas and RPCs', async (t) 
     await db.exec(await readFile(new URL(`../${name}`,import.meta.url),'utf8'));
   }
   await db.exec(migration); await db.exec(migration);
+  await db.exec(minhTamMigration); await db.exec(minhTamMigration);
   await db.exec(`
-    insert into public.quotations(quotation_no,quotation_date,customer_name,phone,total,prepared_by,prepared_by_name,status) values
-      ('BG-20261015-0001',date_trunc('month',now())::date,'Alpha','0901.234.567',100,'${STAFF}','Staff','draft'),
-      ('BG-20261015-0002',date_trunc('month',now())::date,'Beta',null,50,'${OTHER}','Other','cancelled'),
-      ('BG-20261015-0003',(date_trunc('month',now())+interval '2 months')::date,'Future',null,300,'${STAFF}','Staff','confirmed');
+    insert into public.quotations(company_code,quotation_no,quotation_date,customer_name,phone,total,prepared_by,prepared_by_name,status) values
+      ('minh_triet','BG-20261015-0001',date_trunc('month',now())::date,'Alpha','0901.234.567',100,'${STAFF}','Staff','draft'),
+      ('minh_triet','BG-20261015-0002',date_trunc('month',now())::date,'Beta',null,50,'${OTHER}','Other','cancelled'),
+      ('minh_triet','BG-20261015-0003',(date_trunc('month',now())+interval '2 months')::date,'Future',null,300,'${STAFF}','Staff','confirmed'),
+      ('minh_tam','BGMT-20261015-0001',date_trunc('month',now())::date,'Minh Tam Alpha','0902.988.539',200,'${STAFF}','Staff','draft');
     insert into public.quotation_items(quotation_id,position,product_name,quantity,unit,unit_price)
       select id,1,'Product',2,'Cái',50 from public.quotations where status='draft';
     insert into public.knm_quotations(quotation_no,customer_name,total,created_by,created_by_name,quotation) values
@@ -115,6 +118,21 @@ test('admin quotation SQL integrates with existing schemas and RPCs', async (t) 
   await t.test('wrong kind cannot mutate a quotation in the other table', async () => {
     const current = (await list('standard',standard.quotation_no)).rows[0];
     await code(() => change('knm',current,'delete'),'P0002');
+    await code(() => change('minh_tam',current,'delete'),'P0002');
+    await code(() => detail('minh_tam',current.id),'P0002');
+    const mtList = await list('minh_tam');
+    assert.equal(mtList.total_count,1);
+    assert.equal(mtList.rows[0].quotation_no,'BGMT-20261015-0001');
+    await code(() => detail('standard',mtList.rows[0].id),'P0002');
+    await change('minh_tam',mtList.rows[0],'status','sent');
+    const mtSent = (await list('minh_tam',null,'sent')).rows[0];
+    assert.equal(mtSent.status,'sent');
+    await change('minh_tam',mtSent,'status','draft');
+    const mtDraft = (await list('minh_tam',null,'draft')).rows[0];
+    await change('minh_tam',mtDraft,'delete');
+    const mtTrash = (await list('minh_tam',null,null,null,null,null,true)).rows[0];
+    assert.equal(mtTrash.quotation_no,'BGMT-20261015-0001');
+    await change('minh_tam',mtTrash,'restore');
     const freshKnm = (await list('knm',knm.quotation_no)).rows[0];
     await code(() => change('knm',freshKnm,'status','sent'),'22023');
   });

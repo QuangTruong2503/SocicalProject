@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase.js';
 import { deleteQuotationDraft, getQuotation, listQuotations, setQuotationStatus } from './quotationService.js';
 import { deleteKnmQuotation, getKnmQuotation, listKnmQuotations } from './knmQuotationService.js';
+import { isStandardQuotationKind } from '../utils/adminQuotations.js';
 
 export class AdminQuotationError extends Error {
   constructor(message, code) { super(message); this.name = 'AdminQuotationError'; this.code = code; }
@@ -34,8 +35,9 @@ export function normalizeAdminRow(row, kind) {
 export async function listAdminQuotations(filters, signal) {
   const { kind, search = '', status = '', from = '', to = '', creator = '', deleted = false,
     sort = 'created_at', desc = true, limit = 50, offset = 0 } = filters;
+  const standardKind = isStandardQuotationKind(kind);
   const { data, error } = await rpc('admin_list_quotations', {
-    p_kind: kind, p_search: search.trim() || null, p_status: kind === 'standard' ? status || null : null,
+    p_kind: kind, p_search: search.trim() || null, p_status: standardKind ? status || null : null,
     p_from: from || null, p_to: to || null, p_creator: creator || null, p_deleted: deleted,
     p_sort: sort, p_desc: desc, p_limit: limit, p_offset: offset,
   }, signal);
@@ -44,9 +46,12 @@ export async function listAdminQuotations(filters, signal) {
   if (!missingRpc(error)) throw asError(error);
   // Existing installations remain usable before the additive migration is applied.
   // Never emulate creator/trash filters by filtering only one page on the client.
-  if (deleted || creator || (kind === 'standard' && sort === 'customer_name')) throw new AdminQuotationError('Bộ lọc hoặc cách sắp xếp này chưa sẵn sàng. Hãy quay về danh sách đang dùng hoặc bỏ bộ lọc.', 'unsupported');
-  const list = kind === 'standard' ? listQuotations : listKnmQuotations;
-  const params = { search, status, from, to, sort: sort === 'deleted_at' ? 'created_at' : sort, desc, limit, offset, signal };
+  if (deleted || creator || (standardKind && sort === 'customer_name')) throw new AdminQuotationError('Bộ lọc hoặc cách sắp xếp này chưa sẵn sàng. Hãy quay về danh sách đang dùng hoặc bỏ bộ lọc.', 'unsupported');
+  const list = standardKind ? listQuotations : listKnmQuotations;
+  const params = {
+    search, status, from, to, sort: sort === 'deleted_at' ? 'created_at' : sort, desc, limit, offset, signal,
+    ...(standardKind ? { companyCode: kind === 'minh_tam' ? 'minh_tam' : 'minh_triet' } : {}),
+  };
   let result = await legacyRequest(() => list(params));
   if (!result.rows.length && offset > 0) {
     const first = await legacyRequest(() => list({ ...params, limit: 1, offset: 0 }));
@@ -59,8 +64,9 @@ export async function getAdminQuotation(kind, id, signal) {
   const { data, error } = await rpc('admin_get_quotation', { p_kind: kind, p_id: id }, signal);
   if (!error) return data;
   if (!missingRpc(error)) throw asError(error);
-  const record = await legacyRequest(() => kind === 'standard' ? getQuotation(id) : getKnmQuotation(id));
-  const historyResult = await legacyRequest(() => supabase.from(kind === 'standard' ? 'quotation_audit_log' : 'knm_quotation_audit_log')
+  const standardKind = isStandardQuotationKind(kind);
+  const record = await legacyRequest(() => standardKind ? getQuotation(id) : getKnmQuotation(id));
+  const historyResult = await legacyRequest(() => supabase.from(standardKind ? 'quotation_audit_log' : 'knm_quotation_audit_log')
     .select('id,actor_name,action,changes,created_at').eq('quotation_id', id)
     .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(50));
   return { record, history: historyResult.error ? [] : historyResult.data ?? [], historyError: Boolean(historyResult.error) };

@@ -43,10 +43,11 @@ const PRODUCTS = [
 const STATUSES = ['draft', 'created', 'sent', 'confirmed', 'cancelled'];
 const quotations = [];
 let counter = 0;
-function addQuotation({ customer, status, offset, preparedBy = STAFF_ID, products, discount = 0, discountType = 'amount', shipping = 0, vatMode = 'included' }) {
+function addQuotation({ companyCode = 'minh_triet', customer, status, offset, preparedBy = STAFF_ID, products, discount = 0, discountType = 'amount', shipping = 0, vatMode = 'included' }) {
   counter += 1;
   const date = isoDay(offset);
   const id = uuid();
+  const prefix = companyCode === 'minh_tam' ? 'BGMT' : 'BG';
   const items = products.map(([code, name, brand, price], index) => ({
     id: uuid(), quotation_id: id, position: index + 1, product_id: '', product_code: code, product_name: name,
     description: index === 0 ? 'Bảo hành 12 tháng' : '', brand, quantity: index + 1, unit: 'Cái', unit_price: price, vat_rate: 8,
@@ -54,7 +55,7 @@ function addQuotation({ customer, status, offset, preparedBy = STAFF_ID, product
   const subtotal = items.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
   const discountValue = discountType === 'percent' ? subtotal * discount / 100 : discount;
   quotations.push({
-    id, quotation_no: `BG-${date.replaceAll('-', '')}-${String(counter).padStart(4, '0')}`, quotation_date: date,
+    id, company_code: companyCode, quotation_no: `${prefix}-${date.replaceAll('-', '')}-${String(counter).padStart(4, '0')}`, quotation_date: date,
     customer_id: customer.id, customer_name: customer.name, contact_name: customer.contact_name, phone: customer.phone,
     email: customer.email, address: customer.address, tax_code: customer.tax_code, note: 'Ghi chú nội bộ: khách quen',
     discount_type: discountType, discount_value: discount, shipping_fee: shipping, vat_mode: vatMode, status,
@@ -69,6 +70,8 @@ function addQuotation({ customer, status, offset, preparedBy = STAFF_ID, product
 addQuotation({ customer: customers[0], status: 'sent', offset: 0, products: [PRODUCTS[0], PRODUCTS[3]], discount: 10, discountType: 'percent', shipping: 50000 });
 addQuotation({ customer: customers[1], status: 'draft', offset: 1, products: [PRODUCTS[1]] });
 addQuotation({ customer: customers[2], status: 'confirmed', offset: 2, products: [PRODUCTS[2]], vatMode: '8', preparedBy: OTHER_ID });
+addQuotation({ companyCode: 'minh_tam', customer: customers[0], status: 'sent', offset: 0, products: [PRODUCTS[0], PRODUCTS[2]] });
+addQuotation({ companyCode: 'minh_tam', customer: customers[1], status: 'draft', offset: 1, products: [PRODUCTS[1]] });
 for (let index = 0; index < 55; index += 1) {
   addQuotation({
     customer: customers[index % customers.length], status: STATUSES[index % STATUSES.length], offset: 3 + index,
@@ -91,10 +94,11 @@ const listRow = (q) => ({
 });
 
 function listQuotations(args) {
+  const companyCode = args.p_company_code === 'minh_tam' ? 'minh_tam' : 'minh_triet';
   const search = lower(String(args.p_search ?? '').trim());
   const phoneLike = /^[0-9 .()+-]+$/.test(String(args.p_search ?? '').trim());
   const searchDigits = phoneLike ? digits(args.p_search) : '';
-  let rows = quotations.filter((q) => !q.deleted_at)
+  let rows = quotations.filter((q) => !q.deleted_at && q.company_code === companyCode)
     .filter((q) => !search
       || lower([q.quotation_no, q.customer_name, q.contact_name, q.phone, q.tax_code, q.prepared_by_name].join(' ')).includes(search)
       || (searchDigits.length >= 3 && digits(q.phone).includes(searchDigits))
@@ -125,9 +129,11 @@ function saveQuotation({ p_payload: payload }) {
   const id = existing?.id || uuid();
   counter += 1;
   const date = payload.quotation_date || isoDay(0);
+  const companyCode = existing?.company_code || (payload.company_code === 'minh_tam' ? 'minh_tam' : 'minh_triet');
+  const prefix = companyCode === 'minh_tam' ? 'BGMT' : 'BG';
   const record = {
-    ...(existing || { created_at: nowIso(), prepared_by: STAFF_ID, quotation_no: `BG-${date.replaceAll('-', '')}-${String(counter).padStart(4, '0')}` }),
-    ...payload, id, customer_id: customerId, quotation_no: existing?.quotation_no || `BG-${date.replaceAll('-', '')}-${String(counter).padStart(4, '0')}`,
+    ...(existing || { created_at: nowIso(), prepared_by: STAFF_ID, quotation_no: `${prefix}-${date.replaceAll('-', '')}-${String(counter).padStart(4, '0')}` }),
+    ...payload, id, company_code: companyCode, customer_id: customerId, quotation_no: existing?.quotation_no || `${prefix}-${date.replaceAll('-', '')}-${String(counter).padStart(4, '0')}`,
     updated_at: nowIso(), deleted_at: null,
   };
   delete record.items;
@@ -135,14 +141,15 @@ function saveQuotation({ p_payload: payload }) {
   const subtotal = record.quotation_items.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
   record.total = subtotal;
   if (existing) Object.assign(existing, record); else quotations.unshift(record);
-  return { data: { id, quotation_no: record.quotation_no, quotation_date: record.quotation_date, status: record.status, updated_at: record.updated_at, customer_id: customerId }, error: null };
+  return { data: { id, company_code: companyCode, quotation_no: record.quotation_no, quotation_date: record.quotation_date, status: record.status, updated_at: record.updated_at, customer_id: customerId }, error: null };
 }
 
 globalThis.__quotationRpc = async (name, args = {}) => {
   await delay();
   if (name === 'list_quotations') return { data: listQuotations(args), error: null };
   if (name === 'quotation_stats') {
-    const rows = quotations.filter((q) => !q.deleted_at && (!args.p_mine || q.prepared_by === STAFF_ID));
+    const companyCode = args.p_company_code === 'minh_tam' ? 'minh_tam' : 'minh_triet';
+    const rows = quotations.filter((q) => !q.deleted_at && q.company_code === companyCode && (!args.p_mine || q.prepared_by === STAFF_ID));
     const monthStart = `${isoDay(0).slice(0, 7)}-01`;
     const count = (status) => rows.filter((q) => q.status === status).length;
     const month = rows.filter((q) => q.quotation_date >= monthStart && q.status !== 'cancelled');
@@ -210,11 +217,16 @@ createRoot(document.getElementById('root')).render(
           Môi trường kiểm thử cục bộ · dữ liệu giả lập trong bộ nhớ · không kết nối database thật · vai trò: {role}
           {' · '}<NavLink to="/bao-gia-minh-triet" end style={link}>/bao-gia-minh-triet</NavLink>
           <NavLink to="/bao-gia-minh-triet/tao-moi" style={link}>/bao-gia-minh-triet/tao-moi</NavLink>
+          <NavLink to="/bao-gia-minh-tam" end style={link}>/bao-gia-minh-tam</NavLink>
+          <NavLink to="/bao-gia-minh-tam/tao-moi" style={link}>/bao-gia-minh-tam/tao-moi</NavLink>
         </p>
         <Routes>
           <Route path="/bao-gia-minh-triet" element={<QuotationList />} />
           <Route path="/bao-gia-minh-triet/tao-moi" element={<Quotation />} />
           <Route path="/bao-gia-minh-triet/:id/chinh-sua" element={<Quotation />} />
+          <Route path="/bao-gia-minh-tam" element={<QuotationList companyCode="minh_tam" />} />
+          <Route path="/bao-gia-minh-tam/tao-moi" element={<Quotation companyCode="minh_tam" />} />
+          <Route path="/bao-gia-minh-tam/:id/chinh-sua" element={<Quotation companyCode="minh_tam" />} />
         </Routes>
         <ToastContainer />
       </AuthContext.Provider>
